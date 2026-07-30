@@ -1,7 +1,7 @@
 "use client";
 
 import { Check } from "lucide-react";
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import type { CatalogueCategory } from "@/lib/actions/catalogue-categories";
 
@@ -53,17 +53,42 @@ export function CatalogFilterSidebar({
       return expanded;
     },
   );
-  const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
+  // Branches opened by hovering. This only ever grows while the pointer is
+  // inside the sidebar, and resets once it leaves. Collapsing a sibling branch
+  // mid-hover would reflow rows sitting above the cursor, sliding the row the
+  // user is aiming at out from under the pointer and cascading into a full
+  // collapse (e.g. moving from "Sheer Curtains" down to "Blackout").
+  const [hoverExpanded, setHoverExpanded] = useState<Set<string>>(
+    () => new Set(),
+  );
   const containerRef = useRef<HTMLDivElement>(null);
+  const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hasActiveFilters = selectedFilters.length > 0;
 
-  const handleMouseEnter = useCallback((categoryId: string) => {
-    setHoveredCategory(categoryId);
+  const handleMouseEnter = useCallback((path: string[]) => {
+    if (closeTimeoutRef.current) {
+      clearTimeout(closeTimeoutRef.current);
+      closeTimeoutRef.current = null;
+    }
+    setHoverExpanded((prev) => {
+      if (path.every((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of path) next.add(id);
+      return next;
+    });
   }, []);
 
   const handleMouseLeave = useCallback(() => {
-    setHoveredCategory(null);
+    closeTimeoutRef.current = setTimeout(() => {
+      setHoverExpanded(new Set());
+    }, 200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimeoutRef.current) clearTimeout(closeTimeoutRef.current);
+    };
   }, []);
 
   // Build category tree
@@ -74,25 +99,24 @@ export function CatalogFilterSidebar({
     cats: Array<
       CatalogueCategory & { children?: CatalogueCategory[]; level?: number }
     >,
+    ancestors: string[] = [],
   ): JSX.Element[] => {
     return cats.map((category) => {
       const isChecked = selectedFilters.includes(category.name);
       const hasChildren = category.children && category.children.length > 0;
+      const path = [...ancestors, category.id];
       const isCategoryExpanded =
-        expandedCategories.has(category.id) ||
-        hoveredCategory === category.id ||
-        hoveredCategory?.startsWith(`${category.id}:`);
+        expandedCategories.has(category.id) || hoverExpanded.has(category.id);
       const paddingLeft = (category.level || 0) * 16;
 
       return (
         <div key={category.id}>
-          <motion.div
-            initial={{ opacity: 0, x: -10 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.3 }}
+          {/* Plain div, not motion: a mount fade-in here gets stranded at
+              opacity 0 when the branch is collapsed and re-expanded. */}
+          <div
             className="flex cursor-pointer items-center justify-between py-1"
             style={{ paddingLeft: `${paddingLeft}px` }}
-            onMouseEnter={() => hasChildren && handleMouseEnter(category.id)}
+            onMouseEnter={() => handleMouseEnter(path)}
           >
             <div className="flex items-center gap-2">
               <span
@@ -126,19 +150,24 @@ export function CatalogFilterSidebar({
                 )}
               </AnimatePresence>
             </motion.div>
-          </motion.div>
-          <AnimatePresence>
-            {isCategoryExpanded && hasChildren && (
-              <motion.div
-                initial={{ opacity: 0, height: 0, x: -10 }}
-                animate={{ opacity: 1, height: "auto", x: 12 }}
-                exit={{ opacity: 0, height: 0, x: -10 }}
-                transition={{ duration: 0.8, ease: "easeOut" }}
-              >
-                {renderCategoryTree(category.children || [])}
-              </motion.div>
-            )}
-          </AnimatePresence>
+          </div>
+          {/* CSS grid collapse rather than AnimatePresence: nested presence
+              tracking here would strand subtrees at height:auto after an
+              interrupted exit, leaving branches permanently stuck open. */}
+          {hasChildren && (
+            <div
+              className="grid transition-[grid-template-rows,opacity] duration-[800ms] ease-out"
+              style={{
+                gridTemplateRows: isCategoryExpanded ? "1fr" : "0fr",
+                opacity: isCategoryExpanded ? 1 : 0,
+                paddingLeft: 12,
+              }}
+            >
+              <div className="overflow-hidden">
+                {renderCategoryTree(category.children || [], path)}
+              </div>
+            </div>
+          )}
         </div>
       );
     });
