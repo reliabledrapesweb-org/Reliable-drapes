@@ -6,6 +6,7 @@ import { motion } from "motion/react";
 import { useToast, ToastContainer } from "@/components/ui/Toast";
 import { useCartStore } from "@/lib/store";
 import type { Product } from "@/lib/actions/products";
+import { isProductSoldOut } from "@/lib/utils/availability";
 
 type CouponForDisplay = {
   id: string;
@@ -40,6 +41,11 @@ export function ShopProductGrid({ products, coupons = [] }: ShopProductGridProps
   const handleAddToCart = (productId: string, productName: string) => {
     const product = products.find(p => p.id === productId);
     if (!product) return;
+
+    if (isProductSoldOut(product)) {
+      addToast(`${productName} is sold out`, "error", 3000);
+      return;
+    }
 
     addItem({
       productId: product.id,

@@ -31,6 +31,18 @@ import { useAuthStore } from "@/lib/store";
 import { Loader } from "lucide-react";
 import { useCommerceFeatures } from "@/components/providers";
 import { trackBeginCheckout, trackPurchase } from "@/lib/analytics/gtag";
+import { getProductAvailability } from "@/lib/actions/products";
+import {
+  getMaxPurchasableQuantity,
+  isProductSoldOut,
+} from "@/lib/utils/availability";
+
+type ProductAvailability = {
+  id: string;
+  name: string;
+  stock_quantity?: number | null;
+  is_sold_out?: boolean;
+};
 
 async function loadRazorpayScript() {
   if (typeof window === "undefined") return false;
@@ -66,6 +78,9 @@ export default function CartPage() {
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [hasAddress, setHasAddress] = useState<boolean | null>(null);
   const [userPhone, setUserPhone] = useState<string | undefined>(undefined);
+  const [availability, setAvailability] = useState<
+    Record<string, ProductAvailability>
+  >({});
   const { user } = useAuthStore();
   const {
     commerceFeaturesEnabled,
@@ -104,6 +119,36 @@ export default function CartPage() {
     checkAddress();
   }, [user]);
 
+  // Keep availability fresh so sold-out lines are flagged before checkout.
+  const cartProductKey = [...new Set(items.map((item) => item.productId))]
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!cartProductKey) {
+      setAvailability({});
+      return;
+    }
+
+    getProductAvailability(cartProductKey.split(",")).then((result) => {
+      if (!cancelled && result.success && result.data) {
+        setAvailability(result.data);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cartProductKey]);
+
+  const soldOutItems = items.filter((item) => {
+    const product = availability[item.productId];
+    return product ? isProductSoldOut(product) : false;
+  });
+  const hasSoldOutItems = soldOutItems.length > 0;
+
   const totalItems = getTotalItems();
   const subtotal = getTotalPrice();
   const discount = appliedPromo ? appliedPromo.calculated_discount : 0;
@@ -130,6 +175,15 @@ export default function CartPage() {
   };
 
   const handleCheckout = async () => {
+    if (hasSoldOutItems) {
+      addToast(
+        `${soldOutItems[0].name} is sold out. Please remove it from your cart to continue.`,
+        "error",
+        4000,
+      );
+      return;
+    }
+
     if (!user) {
       addToast("Please login to complete your purchase", "error", 3000);
       router.push("/login?redirect=/cart");
@@ -480,6 +534,12 @@ export default function CartPage() {
                           <h3 className="text-base font-bold text-[#000000]">
                             {item.name}
                           </h3>
+                          {availability[item.productId] &&
+                            isProductSoldOut(availability[item.productId]) && (
+                              <span className="mt-1 inline-flex items-center rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-700">
+                                Sold out
+                              </span>
+                            )}
                           {item.variantName && (
                             <p className="mt-1 text-sm text-[#00000099]">
                               Size: {item.variantName}
@@ -657,13 +717,37 @@ export default function CartPage() {
                     </div>
                   )}
 
+                  {hasSoldOutItems && (
+                    <div className="mt-6 rounded-xl border border-red-200 bg-red-50 p-4">
+                      <div className="flex gap-3">
+                        <AlertTriangle className="h-5 w-5 shrink-0 text-red-600" />
+                        <div>
+                          <p className="text-sm font-semibold text-red-800">
+                            Some items are sold out
+                          </p>
+                          <p className="mt-1 text-xs text-red-700">
+                            Remove the sold-out item
+                            {soldOutItems.length > 1 ? "s" : ""} below to
+                            continue to checkout.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <motion.button
                     onClick={handleCheckout}
-                    whileHover={{ scale: hasAddress === false ? 1 : 1.02 }}
-                    whileTap={{ scale: hasAddress === false ? 1 : 0.98 }}
-                    disabled={isCheckingOut || hasAddress === false}
+                    whileHover={{
+                      scale: hasAddress === false || hasSoldOutItems ? 1 : 1.02,
+                    }}
+                    whileTap={{
+                      scale: hasAddress === false || hasSoldOutItems ? 1 : 0.98,
+                    }}
+                    disabled={
+                      isCheckingOut || hasAddress === false || hasSoldOutItems
+                    }
                     className={`mt-6 flex w-full items-center justify-center gap-2 rounded-full px-6 py-4 text-base font-semibold text-white transition-all ${
-                      hasAddress === false
+                      hasAddress === false || hasSoldOutItems
                         ? "cursor-not-allowed bg-gray-300"
                         : "bg-[#2f2582] hover:bg-[#241c66] hover:shadow-xl disabled:cursor-not-allowed disabled:opacity-70"
                     }`}
@@ -672,6 +756,11 @@ export default function CartPage() {
                       <>
                         <Loader className="h-5 w-5 animate-spin" />
                         Processing...
+                      </>
+                    ) : hasSoldOutItems ? (
+                      <>
+                        Remove Sold Out Items
+                        <AlertTriangle className="h-5 w-5" />
                       </>
                     ) : (
                       <>

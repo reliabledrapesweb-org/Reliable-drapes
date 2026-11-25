@@ -8,6 +8,7 @@ import { getAnonSupabase } from "@/lib/supabase/anon";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
 import type { CategoryId } from "@/lib/types/category.types";
+import { normalizeSku } from "@/lib/utils/sku-import";
 
 export interface Product {
   id: string;
@@ -17,6 +18,10 @@ export interface Product {
   image_url: string | null;
   price: number;
   dealer_price: number | null;
+  /** `null` means stock is not tracked. */
+  stock_quantity?: number | null;
+  /** Manual sold-out override, independent of stock_quantity. */
+  is_sold_out?: boolean;
   created_at: string;
 }
 
@@ -27,6 +32,8 @@ export interface ProductInput {
   image_url?: string | null;
   price: number;
   dealer_price?: number | null;
+  stock_quantity?: number | null;
+  is_sold_out?: boolean;
 }
 
 export interface ProductWithDetails extends Product {
@@ -90,6 +97,61 @@ interface ProductResponse {
   success: boolean;
   data?: ProductWithDetails;
   error?: string;
+}
+
+/**
+ * Product mutations need to invalidate the storefront because the shop page is
+ * ISR-cached and product availability changes must be visible immediately.
+ */
+function revalidateProductPaths() {
+  revalidatePath("/");
+  revalidatePath("/shop");
+  revalidatePath("/admin/products");
+}
+
+/**
+ * Get the availability state for a set of product IDs.
+ * Used by the cart to flag sold-out lines before checkout.
+ */
+export async function getProductAvailability(ids: string[]): Promise<{
+  success: boolean;
+  data?: Record<
+    string,
+    Pick<Product, "id" | "name" | "stock_quantity" | "is_sold_out">
+  >;
+  error?: string;
+}> {
+  try {
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return { success: true, data: {} };
+    }
+
+    const supabase = getAnonSupabase();
+    const { data, error } = await supabase
+      .from("products")
+      .select("id, name, stock_quantity, is_sold_out")
+      .in("id", uniqueIds);
+
+    if (error) {
+      return {
+        success: false,
+        error: "Failed to fetch product availability",
+      };
+    }
+
+    return {
+      success: true,
+      data: Object.fromEntries(
+        (data ?? []).map((product) => [product.id, product]),
+      ),
+    };
+  } catch (error) {
+    return {
+      success: false,
+      error: "An unexpected error occurred",
+    };
+  }
 }
 
 /**
@@ -509,11 +571,13 @@ export async function createProduct(
       .insert([
         {
           name: productData.name,
-          sku: productData.sku || null,
+          sku: normalizeSku(productData.sku),
           description: productData.description || null,
           image_url: productData.image_url || null,
           price: productData.price,
           dealer_price: productData.dealer_price || null,
+          stock_quantity: productData.stock_quantity ?? null,
+          is_sold_out: productData.is_sold_out ?? false,
           visible_to: ["customer"],
         },
       ])
@@ -533,6 +597,8 @@ export async function createProduct(
         error: `Failed to create product: ${error.message}`,
       };
     }
+
+    revalidateProductPaths();
 
     return {
       success: true,
@@ -559,11 +625,13 @@ export async function updateProduct(
     const updatePayload: Record<string, unknown> = {};
 
     if (productData.name !== undefined) updatePayload.name = productData.name;
-    if (productData.sku !== undefined) updatePayload.sku = productData.sku || null;
+    if (productData.sku !== undefined) updatePayload.sku = normalizeSku(productData.sku);
     if (productData.description !== undefined) updatePayload.description = productData.description;
     if (productData.image_url !== undefined) updatePayload.image_url = productData.image_url;
     if (productData.price !== undefined) updatePayload.price = productData.price;
     if (productData.dealer_price !== undefined) updatePayload.dealer_price = productData.dealer_price || null;
+    if (productData.stock_quantity !== undefined) updatePayload.stock_quantity = productData.stock_quantity;
+    if (productData.is_sold_out !== undefined) updatePayload.is_sold_out = productData.is_sold_out;
 
     const { data, error } = await supabase
       .from("products")
@@ -586,6 +654,8 @@ export async function updateProduct(
       };
     }
 
+    revalidateProductPaths();
+
     return {
       success: true,
       data: data as ProductWithDetails,
@@ -596,6 +666,182 @@ export async function updateProduct(
       error: "An unexpected error occurred",
     };
   }
+}
+
+export interface SkuUpdateItem {
+  productId: string;
+  newSku: string | null;
+}
+
+export interface SkuUpdateOutcome {
+  productId: string;
+  success: boolean;
+  error?: string;
+}
+
+export interface SkuUpdateResponse {
+  success: boolean;
+  updated: number;
+  failed: number;
+  results: SkuUpdateOutcome[];
+  error?: string;
+}
+
+const findDuplicateValues = (values: string[]): string[] => {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const value of values) {
+    if (seen.has(value)) duplicates.add(value);
+    seen.add(value);
+  }
+  return [...duplicates];
+};
+
+/**
+ * Bulk-update SKU numbers on existing products.
+ *
+ * Rows are validated as a batch before anything is written: duplicate IDs or
+ * SKUs in the file are rejected, and SKUs owned by products outside the batch
+ * are treated as conflicts. Products inside the batch are excluded from that
+ * check so SKUs can be reassigned or swapped between them.
+ */
+export async function bulkUpdateProductSkus(
+  updates: SkuUpdateItem[],
+): Promise<SkuUpdateResponse> {
+  const empty: SkuUpdateResponse = {
+    success: true,
+    updated: 0,
+    failed: 0,
+    results: [],
+  };
+  if (!Array.isArray(updates) || updates.length === 0) return empty;
+
+  const normalized = updates.map((item) => ({
+    productId: String(item.productId ?? "").trim(),
+    newSku: normalizeSku(item.newSku),
+  }));
+
+  if (normalized.some((item) => !item.productId)) {
+    return {
+      ...empty,
+      success: false,
+      failed: updates.length,
+      error: "Every row must identify an existing product",
+    };
+  }
+
+  const duplicateIds = findDuplicateValues(
+    normalized.map((item) => item.productId),
+  );
+  if (duplicateIds.length > 0) {
+    return {
+      ...empty,
+      success: false,
+      failed: updates.length,
+      error: `Duplicate product IDs in file: ${duplicateIds.join(", ")}`,
+    };
+  }
+
+  const skus = normalized
+    .map((item) => item.newSku)
+    .filter((sku): sku is string => sku !== null);
+  const duplicateSkus = findDuplicateValues(skus);
+  if (duplicateSkus.length > 0) {
+    return {
+      ...empty,
+      success: false,
+      failed: updates.length,
+      error: `Duplicate SKUs in file: ${duplicateSkus.join(", ")}`,
+    };
+  }
+
+  const batchIds = new Set(normalized.map((item) => item.productId));
+  const supabase = getAdminSupabase();
+  const owners: Record<string, string> = {};
+
+  if (skus.length > 0) {
+    const { data, error } = await supabase
+      .from("products")
+      .select("id, sku")
+      .in("sku", skus);
+
+    if (error) {
+      return {
+        ...empty,
+        success: false,
+        failed: updates.length,
+        error: "Failed to validate SKUs",
+      };
+    }
+
+    for (const row of data || []) {
+      const ownerSku = normalizeSku((row as { sku?: unknown }).sku);
+      if (ownerSku) owners[ownerSku] = (row as { id: string }).id;
+    }
+  }
+
+  const conflicts = skus.filter(
+    (sku) => owners[sku] !== undefined && !batchIds.has(owners[sku]),
+  );
+  if (conflicts.length > 0) {
+    return {
+      ...empty,
+      success: false,
+      failed: updates.length,
+      error: `SKU(s) already used by other products: ${conflicts.join(", ")}`,
+    };
+  }
+
+  const results: SkuUpdateOutcome[] = [];
+
+  // Clear existing SKUs in the batch first so values can be swapped between
+  // products without tripping the unique index mid-way.
+  const { error: clearError } = await supabase
+    .from("products")
+    .update({ sku: null })
+    .in("id", [...batchIds]);
+
+  if (clearError) {
+    return {
+      ...empty,
+      success: false,
+      failed: updates.length,
+      results: normalized.map((item) => ({
+        productId: item.productId,
+        success: false,
+        error: "Failed to clear existing SKUs",
+      })),
+      error: "Failed to clear existing SKUs",
+    };
+  }
+
+  for (const item of normalized) {
+    if (item.newSku === null) {
+      results.push({ productId: item.productId, success: true });
+      continue;
+    }
+
+    const { error } = await supabase
+      .from("products")
+      .update({ sku: item.newSku })
+      .eq("id", item.productId);
+
+    results.push({
+      productId: item.productId,
+      success: !error,
+      error: error?.message,
+    });
+  }
+
+  const updated = results.filter((result) => result.success).length;
+  if (updated > 0) revalidateProductPaths();
+
+  return {
+    success: updated === results.length,
+    updated,
+    failed: results.length - updated,
+    results,
+  };
 }
 
 /**
@@ -667,6 +913,8 @@ export async function deleteProduct(id: string): Promise<{
         error: error.message || "Failed to delete product",
       };
     }
+
+    revalidateProductPaths();
 
     return {
       success: true,

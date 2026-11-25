@@ -15,6 +15,7 @@ import {
   shouldShowDealerPricing,
   calculateSavings,
 } from "@/lib/utils/pricing";
+import { getMaxPurchasableQuantity, getStockLabel, isProductSoldOut } from "@/lib/utils/availability";
 
 interface ShopProductCardProps {
   product: Product;
@@ -52,9 +53,14 @@ export function ShopProductCard({
     ? calculateSavings(product.price, product.dealer_price!)
     : 0;
 
+  const soldOut = isProductSoldOut(product);
+  const stockLabel = getStockLabel(product);
+  const maxPurchasable = getMaxPurchasableQuantity(product);
+
   const handleAddToCart = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (soldOut) return;
     onAddToCart(product.id, product.name);
   };
 
@@ -77,7 +83,7 @@ export function ShopProductCard({
               height={500}
               src={imageSrc}
               alt={product.name}
-              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+              className={`h-full w-full object-cover transition-transform duration-500 group-hover:scale-105 ${soldOut ? "grayscale brightness-95" : ""}`}
               loading="lazy"
               onError={() => setImageError(true)}
             />
@@ -85,6 +91,15 @@ export function ShopProductCard({
 
           {/* Overlay gradient for better text readability */}
           <div className="absolute inset-0 bg-black/5 opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
+
+          {/* Sold out text */}
+          {soldOut && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/20">
+              <span className="text-2xl font-extrabold tracking-[0.15em] text-white uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
+                Sold Out
+              </span>
+            </div>
+          )}
 
           {/* Wishlist Button - Top Left */}
           <div className="absolute top-4 left-4 z-20">
@@ -98,15 +113,17 @@ export function ShopProductCard({
           </div>
 
           {/* Add to Cart Button - Circular Top Right */}
-          <div className="absolute top-4 right-4 z-20 -translate-y-2 opacity-0 transition-all duration-300 group-hover:translate-y-0 group-hover:opacity-100">
-            <button
-              onClick={handleAddToCart}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#2f2582] shadow-xl transition-all hover:bg-[#2f2582] hover:text-white active:scale-90"
-              title="Add to Cart"
-            >
-              <ShoppingCart className="h-5 w-5" />
-            </button>
-          </div>
+          {!soldOut && (
+            <div className="absolute top-4 right-4 z-20 -translate-y-2 opacity-0 transition-all duration-300 group-hover:translate-y-0 group-hover:opacity-100">
+              <button
+                onClick={handleAddToCart}
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#2f2582] shadow-xl transition-all hover:bg-[#2f2582] hover:text-white active:scale-90"
+                title="Add to Cart"
+              >
+                <ShoppingCart className="h-5 w-5" />
+              </button>
+            </div>
+          )}
 
           {/* Offer Badges */}
           {offerBadges.length > 0 && (
@@ -151,6 +168,15 @@ export function ShopProductCard({
           {product.description && (
             <p className="line-clamp-1 text-sm leading-relaxed font-normal text-[#898989] lg:text-base">
               {product.description}
+            </p>
+          )}
+
+          {!soldOut && stockLabel && (
+            <p className="text-xs font-semibold text-amber-600">
+              {stockLabel}
+              {maxPurchasable !== null && maxPurchasable > 0
+                ? " — order soon"
+                : ""}
             </p>
           )}
         </div>

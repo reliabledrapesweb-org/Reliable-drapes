@@ -134,6 +134,18 @@ describe("ShopProductCard", () => {
       expect(cartButton).toBeInTheDocument();
     });
 
+    test("renders centered sold-out text and hides add-to-cart when unavailable", () => {
+      render(
+        <ShopProductCard
+          product={{ ...mockProduct, stock_quantity: 0 }}
+          onAddToCart={mockOnAddToCart}
+        />,
+      );
+
+      expect(screen.getByText("Sold Out")).toBeInTheDocument();
+      expect(screen.queryByTitle("Add to Cart")).not.toBeInTheDocument();
+    });
+
     test("renders offer badges when provided", () => {
       render(
         <ShopProductCard

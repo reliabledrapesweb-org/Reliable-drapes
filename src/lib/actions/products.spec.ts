@@ -16,6 +16,11 @@ import {
   getDescendantIds,
 } from "@/lib/utils/category.utils";
 
+// Mock next/cache (product mutations revalidate storefront paths)
+vi.mock("next/cache", () => ({
+  revalidatePath: vi.fn(),
+}));
+
 // Helper function to create chainable mock
 function createChainableMock(finalValue: any) {
   const chainable: any = {};

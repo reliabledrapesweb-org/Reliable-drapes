@@ -17,6 +17,7 @@ import {
   Truck,
   Shield,
   RotateCcw,
+  Info,
 } from "lucide-react";
 import { Breadcrumb } from "@/components/shared";
 import { useToast, ToastContainer } from "@/components/ui/Toast";
@@ -31,6 +32,11 @@ import {
 import { DEFAULT_PRODUCT_IMAGE } from "@/lib/constants/app";
 import { WishlistButton } from "@/components/features/shop/WishlistButton";
 import { trackViewItem } from "@/lib/analytics/gtag";
+import {
+  getMaxPurchasableQuantity,
+  getStockLabel,
+  isProductSoldOut,
+} from "@/lib/utils/availability";
 
 export default function ProductDetailPage() {
   const params = useParams();
@@ -96,6 +102,11 @@ export default function ProductDetailPage() {
   const handleAddToCart = () => {
     if (!product) return;
 
+    if (isProductSoldOut(product)) {
+      addToast("This product is sold out", "error", 3000);
+      return;
+    }
+
     const variant = selectedVariant
       ? product.variants?.find((v) => v.id === selectedVariant)
       : undefined;
@@ -121,6 +132,11 @@ export default function ProductDetailPage() {
     const relatedProduct = relatedProducts.find((p) => p.id === productId);
     if (!relatedProduct) return;
 
+    if (isProductSoldOut(relatedProduct)) {
+      addToast(`${productName} is sold out`, "error", 3000);
+      return;
+    }
+
     addItem({
       productId: relatedProduct.id,
       name: relatedProduct.name,
@@ -133,7 +149,9 @@ export default function ProductDetailPage() {
   };
 
   const handleQuantityChange = (delta: number) => {
-    setQuantity(Math.max(1, quantity + delta));
+    const maxQuantity = product ? getMaxPurchasableQuantity(product) : null;
+    const next = Math.max(1, quantity + delta);
+    setQuantity(maxQuantity === null ? next : Math.min(next, Math.max(1, maxQuantity)));
   };
 
   const handleShare = async () => {
@@ -187,6 +205,12 @@ export default function ProductDetailPage() {
     : [];
 
   const currentImage = allImages[selectedImage]?.url || fallbackImage;
+
+  const soldOut = product ? isProductSoldOut(product) : false;
+  const stockLabel = product ? getStockLabel(product) : null;
+  const maxPurchasableQuantity = product
+    ? getMaxPurchasableQuantity(product)
+    : null;
 
   const navigateImage = (direction: "prev" | "next") => {
     if (direction === "prev") {
@@ -298,7 +322,7 @@ export default function ProductDetailPage() {
                     src={imageError ? fallbackImage : currentImage}
                     alt={allImages[selectedImage]?.alt || product.name}
                     fill
-                    className="object-cover transition-transform duration-500 group-hover:scale-105"
+                    className={`object-cover transition-transform duration-500 group-hover:scale-105 ${soldOut ? "grayscale" : ""}`}
                     priority
                     onError={() => setImageError(true)}
                   />
@@ -387,9 +411,29 @@ export default function ProductDetailPage() {
             )}
 
             {/* Product Name */}
-            <h1 className="text-2xl font-bold text-gray-900 md:text-3xl lg:text-4xl">
-              {product.name}
-            </h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-2xl font-bold text-gray-900 md:text-3xl lg:text-4xl">
+                {product.name}
+              </h1>
+              {soldOut && (
+                <span className="rounded-full bg-[#2f2582]/10 px-3 py-1 text-xs font-semibold tracking-wider text-[#2f2582] uppercase">
+                  Sold Out
+                </span>
+              )}
+            </div>
+
+            {/* Stock hint */}
+            {!soldOut && stockLabel && (
+              <p className="mt-2 text-sm font-semibold text-amber-600">
+                {stockLabel} — order soon
+              </p>
+            )}
+            {soldOut && (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-600">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-gray-500" />
+                <span>Currently unavailable. Please check back soon for availability.</span>
+              </div>
+            )}
 
             {/* Price */}
             <div className="mt-4 flex items-baseline gap-3">
@@ -457,7 +501,12 @@ export default function ProductDetailPage() {
                 </span>
                 <button
                   onClick={() => handleQuantityChange(1)}
-                  className="px-4 py-3 text-gray-600 transition-colors hover:bg-gray-50"
+                  disabled={
+                    soldOut ||
+                    (maxPurchasableQuantity !== null &&
+                      quantity >= maxPurchasableQuantity)
+                  }
+                  className="px-4 py-3 text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-50"
                 >
                   <Plus className="h-4 w-4" />
                 </button>
@@ -466,10 +515,15 @@ export default function ProductDetailPage() {
               {/* Add to Cart Button */}
               <button
                 onClick={handleAddToCart}
-                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2f2582] px-8 py-3.5 text-base font-semibold text-white transition-all hover:bg-[#241c66] hover:shadow-lg active:scale-[0.98]"
+                disabled={soldOut}
+                className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-8 py-3.5 text-base font-semibold transition-all ${
+                  soldOut
+                    ? "cursor-not-allowed bg-gray-300 text-gray-600"
+                    : "bg-[#2f2582] text-white hover:bg-[#241c66] hover:shadow-lg active:scale-[0.98]"
+                }`}
               >
                 <ShoppingCart className="h-5 w-5" />
-                Add to Cart
+                {soldOut ? "Sold Out" : "Add to Cart"}
               </button>
             </div>
 

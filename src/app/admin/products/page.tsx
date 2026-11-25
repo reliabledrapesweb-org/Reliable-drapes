@@ -20,6 +20,9 @@ import {
   Copy,
   FileWarning,
   Info,
+  PackageX,
+  PackageCheck,
+  RefreshCw,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import Image from "next/image";
@@ -42,6 +45,7 @@ import {
   deleteProductImage,
   reorderProductImages,
   checkSkusExist,
+  bulkUpdateProductSkus,
   type Product,
   type Category,
   type ProductImage,
@@ -62,6 +66,61 @@ import {
 } from "@/components/ui/table";
 import { useAdmin } from "@/lib/hooks/useAdmin";
 import { DEFAULT_PRODUCT_IMAGE } from "@/lib/constants/app";
+import {
+  getMaxPurchasableQuantity,
+  getStockLabel,
+  getStockStatus,
+  isProductSoldOut,
+} from "@/lib/utils/availability";
+import {
+  extractCreateSku,
+  extractSkuUpdateRow,
+  matchSkuUpdateRow,
+  normalizeSku,
+  type SkuImportRow,
+  type SkuLookupProduct,
+  type SkuUpdateMatch,
+} from "@/lib/utils/sku-import";
+
+type SkuUpdatePreviewRow = SkuUpdateMatch & {
+  rowNumber: number;
+  newSku: string | null;
+};
+
+function StockBadge({ product }: { product: Product }) {
+  const status = getStockStatus(product);
+  const label = getStockLabel(product);
+  const soldOut = isProductSoldOut(product);
+
+  const className =
+    status === "sold_out"
+      ? "bg-red-100 text-red-700"
+      : status === "low_stock"
+        ? "bg-amber-100 text-amber-700"
+        : status === "in_stock"
+          ? "bg-green-100 text-green-700"
+          : "bg-gray-100 text-gray-600";
+
+  const text =
+    status === "sold_out"
+      ? "Sold Out"
+      : status === "untracked"
+        ? "Not tracked"
+        : label || "In Stock";
+
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ${className}`}
+      title={
+        soldOut
+          ? "This product is shown as sold out on the storefront"
+          : `Available stock: ${getMaxPurchasableQuantity(product) ?? "not tracked"}`
+      }
+    >
+      {text}
+    </span>
+  );
+}
 
 export default function AdminProductsPage() {
   const { isAdmin, isLoading: adminLoading } = useAdmin();
@@ -82,6 +141,9 @@ export default function AdminProductsPage() {
   );
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [stockFilter, setStockFilter] = useState<
+    "all" | "in_stock" | "sold_out"
+  >("all");
   const [actionLoading, setActionLoading] = useState<{
     [key: string]: string | null;
   }>({});
@@ -132,6 +194,28 @@ export default function AdminProductsPage() {
     missingSkusCount: number;
   }>({ duplicatesInFile: [], existingInDb: [], missingSkusCount: 0 });
 
+  // Bulk SKU update state
+  const skuUpdateFileInputRef = useRef<HTMLInputElement>(null);
+  const [showSkuUpdateModal, setShowSkuUpdateModal] = useState(false);
+  const [skuUpdatePreview, setSkuUpdatePreview] = useState<
+    SkuUpdatePreviewRow[]
+  >([]);
+  const [skuUpdateSkipped, setSkuUpdateSkipped] = useState<
+    Array<{ row: number; reason: string }>
+  >([]);
+  const [skuUpdateValidation, setSkuUpdateValidation] = useState<{
+    unmatched: number;
+    duplicatesInFile: string[];
+    conflicts: string[];
+  }>({ unmatched: 0, duplicatesInFile: [], conflicts: [] });
+  const [isParsingSkuUpdate, setIsParsingSkuUpdate] = useState(false);
+  const [isUpdatingSkus, setIsUpdatingSkus] = useState(false);
+  const [skuUpdateSummary, setSkuUpdateSummary] = useState<{
+    updated: number;
+    failed: number;
+    details: string[];
+  } | null>(null);
+
   const [formData, setFormData] = useState({
     name: "",
     sku: "",
@@ -139,6 +223,8 @@ export default function AdminProductsPage() {
     image_url: "",
     price: 0,
     dealer_price: null as number | null,
+    stock_quantity: null as number | null,
+    is_sold_out: false,
     categoryIds: [] as string[],
   });
 
@@ -197,6 +283,8 @@ export default function AdminProductsPage() {
         image_url: product.image_url || "",
         price: product.price,
         dealer_price: product.dealer_price,
+        stock_quantity: product.stock_quantity ?? null,
+        is_sold_out: product.is_sold_out ?? false,
         categoryIds: productCategories[product.id] || [],
       });
 
@@ -216,6 +304,8 @@ export default function AdminProductsPage() {
         image_url: "",
         price: 0,
         dealer_price: null,
+        stock_quantity: null,
+        is_sold_out: false,
         categoryIds: [],
       });
       setProductImages([]);
@@ -239,6 +329,8 @@ export default function AdminProductsPage() {
           image_url: formData.image_url,
           price: formData.price,
           dealer_price: formData.dealer_price,
+          stock_quantity: formData.stock_quantity,
+          is_sold_out: formData.is_sold_out,
         });
         if (result.success) {
           // Update category associations
@@ -264,6 +356,8 @@ export default function AdminProductsPage() {
           image_url: formData.image_url,
           price: formData.price,
           dealer_price: formData.dealer_price,
+          stock_quantity: formData.stock_quantity,
+          is_sold_out: formData.is_sold_out,
         });
         if (result.success && result.data) {
           // Add category associations for new product
@@ -289,6 +383,54 @@ export default function AdminProductsPage() {
       addToast("An unexpected error occurred", "error");
     } finally {
       setActionLoading((prev) => ({ ...prev, [actionKey]: null }));
+    }
+  };
+
+  // Toggle the manual sold-out override from the product list
+  const handleToggleSoldOut = async (product: Product) => {
+    const currentlySoldOut = isProductSoldOut(product);
+
+    // Auto sold-out from zero stock cannot be cleared without restocking.
+    if (currentlySoldOut && (product.stock_quantity ?? 1) <= 0) {
+      addToast(
+        "Set the stock quantity above 0 to make this product available again.",
+        "error",
+        4000,
+      );
+      handleOpenModal(product);
+      return;
+    }
+
+    const nextSoldOut = !currentlySoldOut;
+    setActionLoading((prev) => ({
+      ...prev,
+      [`stock-${product.id}`]: "stock",
+    }));
+
+    try {
+      const result = await updateProduct(product.id, {
+        is_sold_out: nextSoldOut,
+      });
+
+      if (result.success) {
+        setProducts((prev) =>
+          prev.map((p) =>
+            p.id === product.id ? { ...p, is_sold_out: nextSoldOut } : p,
+          ),
+        );
+        addToast(
+          nextSoldOut
+            ? `${product.name} marked as sold out`
+            : `${product.name} marked as available`,
+          "success",
+        );
+      } else {
+        addToast(result.error || "Failed to update availability", "error");
+      }
+    } catch {
+      addToast("Failed to update availability", "error");
+    } finally {
+      setActionLoading((prev) => ({ ...prev, [`stock-${product.id}`]: null }));
     }
   };
 
@@ -553,6 +695,202 @@ export default function AdminProductsPage() {
     validateImportSkus(updated);
   };
 
+  // Validate the SKU update preview before allowing the update to run.
+  const validateSkuUpdatePreview = async (rows: SkuUpdatePreviewRow[]) => {
+    const matched = rows.filter((row) => row.productId && row.newSku);
+    const unmatched = rows.length - matched.length;
+
+    const skuCounts: Record<string, number> = {};
+    matched.forEach((row) => {
+      const sku = row.newSku!;
+      skuCounts[sku] = (skuCounts[sku] || 0) + 1;
+    });
+    const duplicatesInFile = Object.entries(skuCounts)
+      .filter(([, count]) => count > 1)
+      .map(([sku]) => sku);
+
+    // SKUs already owned by products in this batch are reusable (including
+    // swaps), so only flag SKUs belonging to products outside the batch.
+    const inBatchSkus = new Set(
+      rows
+        .map((row) => normalizeSku(row.currentSku))
+        .filter((sku): sku is string => sku !== null),
+    );
+    const candidateSkus = [...new Set(matched.map((row) => row.newSku!))];
+    let existingInDb: string[] = [];
+    if (candidateSkus.length > 0) {
+      const result = await checkSkusExist(candidateSkus);
+      if (result.success) existingInDb = result.existing;
+    }
+    const conflicts = existingInDb.filter((sku) => !inBatchSkus.has(sku));
+
+    setSkuUpdateValidation({ unmatched, duplicatesInFile, conflicts });
+  };
+
+  // Parse a spreadsheet of existing products and their new SKU numbers.
+  const handleSkuUpdateFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsParsingSkuUpdate(true);
+    setSkuUpdateSkipped([]);
+    setSkuUpdateSummary(null);
+    setSkuUpdateValidation({ unmatched: 0, duplicatesInFile: [], conflicts: [] });
+
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const data = evt.target?.result;
+        const workbook = XLSX.read(data, { type: "binary" });
+        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+        const jsonData = XLSX.utils.sheet_to_json(worksheet) as SkuImportRow[];
+
+        const lookupProducts: SkuLookupProduct[] = products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          sku: p.sku,
+        }));
+        const skipped: Array<{ row: number; reason: string }> = [];
+        const preview: SkuUpdatePreviewRow[] = [];
+
+        jsonData.forEach((row, index) => {
+          const source = extractSkuUpdateRow(row, index + 2);
+          if (!source.newSku) {
+            skipped.push({ row: index + 2, reason: "Missing new SKU" });
+            return;
+          }
+          const match = matchSkuUpdateRow(source, lookupProducts);
+          if (match.issue) {
+            skipped.push({ row: index + 2, reason: match.issue });
+          }
+          preview.push({
+            ...match,
+            rowNumber: index + 2,
+            newSku: source.newSku,
+          });
+        });
+
+        setSkuUpdateSkipped(skipped);
+        setSkuUpdatePreview(preview);
+        if (preview.length > 0) await validateSkuUpdatePreview(preview);
+        setShowSkuUpdateModal(true);
+      } catch {
+        addToast("Failed to parse SKU update file. Check the format.", "error");
+      } finally {
+        setIsParsingSkuUpdate(false);
+      }
+    };
+    reader.readAsBinaryString(file);
+
+    if (skuUpdateFileInputRef.current) {
+      skuUpdateFileInputRef.current.value = "";
+    }
+  };
+
+  const handleEditSkuUpdateRow = (index: number, newSku: string) => {
+    const updated = [...skuUpdatePreview];
+    updated[index].newSku = normalizeSku(newSku);
+    setSkuUpdatePreview(updated);
+    void validateSkuUpdatePreview(updated);
+  };
+
+  const handleRemoveFromSkuUpdatePreview = (index: number) => {
+    const updated = skuUpdatePreview.filter((_, i) => i !== index);
+    setSkuUpdatePreview(updated);
+    void validateSkuUpdatePreview(updated);
+  };
+
+  const handleCloseSkuUpdateModal = () => {
+    setShowSkuUpdateModal(false);
+    setSkuUpdatePreview([]);
+    setSkuUpdateSkipped([]);
+    setSkuUpdateSummary(null);
+    setSkuUpdateValidation({
+      unmatched: 0,
+      duplicatesInFile: [],
+      conflicts: [],
+    });
+  };
+
+  const handleBulkSkuUpdate = async () => {
+    const updates = skuUpdatePreview
+      .filter((row) => row.productId && row.newSku)
+      .map((row) => ({
+        productId: row.productId!,
+        newSku: row.newSku,
+      }));
+
+    setIsUpdatingSkus(true);
+    try {
+      const result = await bulkUpdateProductSkus(updates);
+      const details = result.results.map((outcome) => {
+        const name =
+          products.find((p) => p.id === outcome.productId)?.name ??
+          outcome.productId;
+        const target = updates.find((u) => u.productId === outcome.productId);
+        return outcome.success
+          ? `✓ ${name}: ${target?.newSku ?? "cleared"}`
+          : `✗ ${name}: ${outcome.error || "Failed"}`;
+      });
+      if (result.error) details.unshift(`✗ ${result.error}`);
+
+      setSkuUpdateSummary({
+        updated: result.updated,
+        failed: result.failed,
+        details,
+      });
+
+      if (result.updated > 0) {
+        addToast(`Updated SKUs for ${result.updated} product(s)`, "success");
+        await fetchProducts();
+      }
+      if (result.failed > 0) {
+        addToast(`Failed to update ${result.failed} product(s)`, "error");
+      }
+    } catch {
+      addToast("Failed to update SKUs", "error");
+    } finally {
+      setIsUpdatingSkus(false);
+    }
+  };
+
+  const handleDownloadSkuUpdateTemplate = () => {
+    const templateData =
+      products.length > 0
+        ? products.slice(0, 2).map((p, index) => ({
+            id: p.id,
+            name: p.name,
+            current_sku: p.sku || "",
+            new_sku: `NEW-SKU-${index + 1}`,
+          }))
+        : [
+            {
+              id: "product-id-from-export",
+              name: "Product Name",
+              current_sku: "OLD-SKU",
+              new_sku: "NEW-SKU",
+            },
+          ];
+
+    const worksheet = XLSX.utils.json_to_sheet(templateData);
+    XLSX.utils.sheet_add_aoa(
+      worksheet,
+      [
+        [
+          "Accepted headers: id / product_id, name, current_sku / old_sku / sku, new_sku / sku_number / sku_no",
+        ],
+      ],
+      { origin: "A5" },
+    );
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "SKU Updates");
+    XLSX.writeFile(workbook, "products_sku_update_template.xlsx");
+    addToast("SKU update template downloaded", "success");
+  };
+
   const handleOpenUniversalMassUpload = () => {
     if (products.length === 0) {
       addToast("No products found in catalog to match images with.", "info");
@@ -593,12 +931,29 @@ export default function AdminProductsPage() {
         const validatedData = jsonData
           .map((row: any, index: number) => {
             const name = row.name || row.Name || row.product_name || "";
-            const sku = row.sku || row.SKU || row.Sku || "";
+            const sku = extractCreateSku(row);
             const price = parseFloat(row.price || row.Price || 0);
             const description = row.description || row.Description || "";
             const image_url = row.image_url || row.Image_URL || row.image || "";
             const categoriesStr =
               row.categories || row.Categories || row.category || "";
+
+            const stockRaw =
+              row.stock_quantity ?? row.Stock_Quantity ?? row.stock ?? "";
+            const stock_quantity =
+              stockRaw === "" || stockRaw === null || stockRaw === undefined
+                ? null
+                : Math.max(0, parseInt(String(stockRaw), 10) || 0);
+
+            const soldOutRaw =
+              row.is_sold_out ?? row.Sold_Out ?? row.sold_out ?? "";
+            const is_sold_out = [
+              "true",
+              "yes",
+              "1",
+              "sold out",
+              "soldout",
+            ].includes(String(soldOutRaw).trim().toLowerCase());
 
             // Check for validation issues
             if (!name.trim()) {
@@ -639,10 +994,12 @@ export default function AdminProductsPage() {
 
             return {
               name,
-              sku: sku.trim().toUpperCase() || null,
+              sku,
               description,
               image_url,
               price,
+              stock_quantity,
+              is_sold_out,
               categories: categoriesStr,
               parsedCategories: matchedCategories,
             };
@@ -715,6 +1072,8 @@ export default function AdminProductsPage() {
           description: productData.description,
           image_url: productData.image_url,
           price: productData.price,
+          stock_quantity: productData.stock_quantity,
+          is_sold_out: productData.is_sold_out,
         });
         if (result.success && result.data) {
           // Track if product is missing image
@@ -1036,11 +1395,14 @@ export default function AdminProductsPage() {
         .join(", ");
 
       return {
+        id: p.id,
         name: p.name,
         sku: p.sku || "",
         description: p.description || "",
         image_url: p.image_url || "",
         price: p.price,
+        stock_quantity: p.stock_quantity ?? "",
+        sold_out: isProductSoldOut(p) ? "Yes" : "No",
         categories: categoryNames,
         created_at: p.created_at
           ? new Date(p.created_at).toLocaleDateString()
@@ -1070,6 +1432,8 @@ export default function AdminProductsPage() {
         description: "Sample product description",
         image_url: "https://example.com/image.jpg",
         price: 1299,
+        stock_quantity: 10,
+        sold_out: "No",
         categories: "Curtains, Sheers",
       },
       {
@@ -1078,6 +1442,8 @@ export default function AdminProductsPage() {
         description: "Another sample description",
         image_url: "https://example.com/image2.jpg",
         price: 2499,
+        stock_quantity: 0,
+        sold_out: "No",
         categories: "Upholstery",
       },
     ];
@@ -1097,14 +1463,19 @@ export default function AdminProductsPage() {
     addToast("Template downloaded successfully", "success");
   };
 
-  // Filter products by search query
-  const filteredProducts = products.filter(
-    (product) =>
+  // Filter products by search query and stock status
+  const filteredProducts = products.filter((product) => {
+    const matchesSearch =
       (product.name || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
       (product.description || "")
         .toLowerCase()
-        .includes(searchQuery.toLowerCase()),
-  );
+        .includes(searchQuery.toLowerCase());
+
+    if (!matchesSearch) return false;
+    if (stockFilter === "sold_out") return isProductSoldOut(product);
+    if (stockFilter === "in_stock") return !isProductSoldOut(product);
+    return true;
+  });
 
   const formatPrice = (price: number | null | undefined) => {
     const amount = typeof price === "number" ? price : 0;
@@ -1121,6 +1492,7 @@ export default function AdminProductsPage() {
   const totalProducts = products.length;
   const totalValue = products.reduce((sum, p) => sum + (p.price || 0), 0);
   const averagePrice = totalProducts > 0 ? totalValue / totalProducts : 0;
+  const soldOutCount = products.filter(isProductSoldOut).length;
 
   // Loading check
   if (adminLoading || isLoading) {
@@ -1156,6 +1528,14 @@ export default function AdminProductsPage() {
             className="hidden"
             disabled={isParsing}
           />
+          <input
+            ref={skuUpdateFileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleSkuUpdateFileUpload}
+            className="hidden"
+            disabled={isParsingSkuUpdate}
+          />
           <Button
             onClick={handleDownloadTemplate}
             variant="outline"
@@ -1180,6 +1560,25 @@ export default function AdminProductsPage() {
               <>
                 <Upload className="mr-2 h-4 w-4" />
                 Import
+              </>
+            )}
+          </Button>
+          <Button
+            onClick={() => skuUpdateFileInputRef.current?.click()}
+            variant="outline"
+            disabled={isParsingSkuUpdate}
+            className="flex-1 border-[#2F2582] text-[#2F2582] hover:bg-[#2F2582]/10 sm:flex-none"
+            title="Bulk update SKU numbers on existing products"
+          >
+            {isParsingSkuUpdate ? (
+              <>
+                <div className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-[#2F2582] border-t-transparent" />
+                Parsing...
+              </>
+            ) : (
+              <>
+                <RefreshCw className="mr-2 h-4 w-4" />
+                Update SKUs
               </>
             )}
           </Button>
@@ -1212,7 +1611,7 @@ export default function AdminProductsPage() {
       </div>
 
       {/* Stats Cards */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-4">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-4">
         <div className="rounded-lg border border-gray-200 bg-white p-3 sm:p-4">
           <p className="text-xs font-medium text-gray-600 sm:text-sm">
             Total Products
@@ -1237,18 +1636,53 @@ export default function AdminProductsPage() {
             {formatPrice(averagePrice)}
           </p>
         </div>
+        <div className="rounded-lg border border-gray-200 bg-white p-3 sm:p-4">
+          <p className="text-xs font-medium text-gray-600 sm:text-sm">
+            Sold Out
+          </p>
+          <p className="mt-1 text-lg font-bold text-red-600 sm:text-2xl">
+            {soldOutCount}
+          </p>
+        </div>
       </div>
 
-      {/* Search */}
-      <div className="relative">
-        <Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-gray-400" />
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search products..."
-          className="w-full rounded-lg border border-gray-200 py-2.5 pr-4 pl-10 text-sm focus:border-[#2F2582] focus:ring-2 focus:ring-[#2F2582]/20 focus:outline-none"
-        />
+      {/* Search + availability filter */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="relative flex-1">
+          <Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search products..."
+            className="w-full rounded-lg border border-gray-200 py-2.5 pr-4 pl-10 text-sm focus:border-[#2F2582] focus:ring-2 focus:ring-[#2F2582]/20 focus:outline-none"
+          />
+        </div>
+        <div className="flex rounded-lg border border-gray-200 bg-white p-1">
+          {(
+            [
+              { value: "all", label: "All" },
+              { value: "in_stock", label: "Available" },
+              { value: "sold_out", label: "Sold Out" },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              onClick={() => setStockFilter(option.value)}
+              className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:flex-none ${
+                stockFilter === option.value
+                  ? "bg-[#2F2582] text-white"
+                  : "text-gray-600 hover:bg-gray-100"
+              }`}
+            >
+              {option.label}
+              {option.value === "sold_out" && soldOutCount > 0
+                ? ` (${soldOutCount})`
+                : ""}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Products List */}
@@ -1263,14 +1697,16 @@ export default function AdminProductsPage() {
             <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
               <Package className="h-12 w-12 text-gray-400" />
               <h3 className="mt-4 text-base font-medium text-gray-900 sm:text-lg">
-                {searchQuery ? "No products found" : "No products yet"}
+                {searchQuery || stockFilter !== "all"
+                  ? "No products found"
+                  : "No products yet"}
               </h3>
               <p className="mt-2 text-xs text-gray-500 sm:text-sm">
-                {searchQuery
-                  ? "Try a different search term"
+                {searchQuery || stockFilter !== "all"
+                  ? "Try a different filter or search term"
                   : "Get started by creating your first product."}
               </p>
-              {!searchQuery && (
+              {!searchQuery && stockFilter === "all" && (
                 <Button
                   onClick={() => handleOpenModal()}
                   className="mt-4 bg-[#2F2582] hover:bg-[#251e66]"
@@ -1300,9 +1736,12 @@ export default function AdminProductsPage() {
                         <h3 className="truncate font-medium text-gray-900">
                           {product.name}
                         </h3>
-                        <p className="mt-0.5 text-sm font-semibold text-[#2F2582]">
-                          {formatPrice(product.price)}
-                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-[#2F2582]">
+                            {formatPrice(product.price)}
+                          </p>
+                          <StockBadge product={product} />
+                        </div>
                         <div className="mt-1 flex flex-wrap gap-1">
                           {productCategories[product.id]?.length > 0 ? (
                             productCategories[product.id]
@@ -1387,6 +1826,9 @@ export default function AdminProductsPage() {
                       <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase">
                         Price
                       </th>
+                      <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase">
+                        Status
+                      </th>
                       <th className="hidden px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase lg:table-cell">
                         Created
                       </th>
@@ -1450,6 +1892,9 @@ export default function AdminProductsPage() {
                             {formatPrice(product.price)}
                           </div>
                         </td>
+                        <td className="px-4 py-3">
+                          <StockBadge product={product} />
+                        </td>
                         <td className="hidden px-4 py-3 text-sm text-gray-500 lg:table-cell">
                           {product.created_at
                             ? new Date(product.created_at).toLocaleDateString()
@@ -1457,6 +1902,33 @@ export default function AdminProductsPage() {
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleToggleSoldOut(product)}
+                              disabled={
+                                actionLoading[`stock-${product.id}`] === "stock"
+                              }
+                              title={
+                                isProductSoldOut(product)
+                                  ? "Mark as available"
+                                  : "Mark as sold out"
+                              }
+                              className={`h-8 w-8 p-0 ${
+                                isProductSoldOut(product)
+                                  ? "text-green-600 hover:text-green-700"
+                                  : "text-gray-600 hover:text-amber-600"
+                              }`}
+                            >
+                              {actionLoading[`stock-${product.id}`] ===
+                              "stock" ? (
+                                <div className="h-4 w-4 animate-spin rounded-full border-2 border-gray-600 border-t-transparent" />
+                              ) : isProductSoldOut(product) ? (
+                                <PackageCheck className="h-4 w-4" />
+                              ) : (
+                                <PackageX className="h-4 w-4" />
+                              )}
+                            </Button>
                             <Button
                               variant="ghost"
                               size="sm"
@@ -1726,6 +2198,86 @@ export default function AdminProductsPage() {
                             />
                           </div>
                         )}
+                      </div>
+                    </div>
+
+                    {/* Inventory / Availability */}
+                    <div className="rounded-lg border-2 border-gray-200 p-4">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-2 block text-sm font-semibold text-gray-700">
+                            Stock Quantity
+                            <span className="ml-1 text-xs font-normal text-gray-500">
+                              Optional
+                            </span>
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={formData.stock_quantity ?? ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                stock_quantity:
+                                  e.target.value === ""
+                                    ? null
+                                    : Math.max(
+                                        0,
+                                        parseInt(e.target.value, 10) || 0,
+                                      ),
+                              })
+                            }
+                            className="w-full rounded-lg border-2 border-gray-200 px-4 py-2.5 transition-colors focus:border-[#2F2582] focus:ring-2 focus:ring-[#2F2582]/20 focus:outline-none"
+                            placeholder="Leave blank to not track stock"
+                          />
+                          <p className="mt-1 text-xs text-gray-500">
+                            Leave blank to keep the product always available.
+                            Setting it to 0 marks it sold out automatically.
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="mb-2 block text-sm font-semibold text-gray-700">
+                            Availability
+                          </label>
+                          <label
+                            className={`flex cursor-pointer items-center justify-between rounded-lg border-2 px-4 py-3 transition-colors ${
+                              formData.is_sold_out
+                                ? "border-red-300 bg-red-50"
+                                : "border-gray-200 hover:bg-gray-50"
+                            }`}
+                          >
+                            <div>
+                              <p className="text-sm font-semibold text-gray-900">
+                                Mark as Sold Out
+                              </p>
+                              <p className="mt-0.5 text-xs text-gray-500">
+                                Overrides the stock quantity. The product stays
+                                visible with a sold-out badge.
+                              </p>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={formData.is_sold_out}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  is_sold_out: e.target.checked,
+                                })
+                              }
+                              className="h-5 w-5 rounded border-gray-300 text-[#2F2582] focus:ring-[#2F2582]"
+                            />
+                          </label>
+                          {!formData.is_sold_out &&
+                            formData.stock_quantity !== null &&
+                            formData.stock_quantity <= 0 && (
+                              <p className="mt-1 text-xs font-medium text-red-600">
+                                Stock is 0, so this product will show as sold
+                                out.
+                              </p>
+                            )}
+                        </div>
                       </div>
                     </div>
 
@@ -2762,6 +3314,305 @@ export default function AdminProductsPage() {
                         <>
                           <Upload className="mr-2 h-4 w-4" />
                           Import {importPreview.length} Product(s)
+                        </>
+                      )}
+                    </Button>
+                  </>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Bulk SKU Update Modal */}
+      <AnimatePresence>
+        {showSkuUpdateModal && (
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4 dark:bg-black/70">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border-2 border-gray-100 bg-white shadow-2xl dark:border-gray-700 dark:bg-gray-800"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-gray-700">
+                <div>
+                  <h2 className="text-2xl font-bold text-gray-900 dark:text-white">
+                    {skuUpdateSummary
+                      ? "SKU Update Complete"
+                      : "Update Product SKUs"}
+                  </h2>
+                  <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
+                    {skuUpdateSummary
+                      ? `${skuUpdateSummary.updated} updated, ${skuUpdateSummary.failed} failed`
+                      : `Review ${skuUpdatePreview.length} row(s) before updating`}
+                  </p>
+                </div>
+                <button
+                  onClick={handleCloseSkuUpdateModal}
+                  className="rounded-lg p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-700 dark:hover:text-gray-300"
+                  disabled={isUpdatingSkus}
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {/* Content */}
+              <div className="flex-1 overflow-auto p-6">
+                {skuUpdateSummary ? (
+                  <div className="space-y-4">
+                    <div className="flex gap-4">
+                      <div className="flex-1 rounded-lg bg-green-50 p-4 dark:bg-green-900/20">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle className="h-5 w-5 text-green-600 dark:text-green-400" />
+                          <span className="text-sm font-medium text-green-800 dark:text-green-300">
+                            {skuUpdateSummary.updated} Updated
+                          </span>
+                        </div>
+                      </div>
+                      {skuUpdateSummary.failed > 0 && (
+                        <div className="flex-1 rounded-lg bg-red-50 p-4 dark:bg-red-900/20">
+                          <div className="flex items-center gap-2">
+                            <AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400" />
+                            <span className="text-sm font-medium text-red-800 dark:text-red-300">
+                              {skuUpdateSummary.failed} Failed
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                    <div className="max-h-60 overflow-auto rounded-lg border border-gray-200 bg-gray-50 p-4 dark:border-gray-600 dark:bg-gray-700">
+                      <p className="mb-2 text-xs font-medium text-gray-600 dark:text-gray-400">
+                        Update Details:
+                      </p>
+                      <div className="space-y-1 font-mono text-xs">
+                        {skuUpdateSummary.details.map((detail, i) => (
+                          <div
+                            key={i}
+                            className={
+                              detail.startsWith("✓")
+                                ? "text-green-700 dark:text-green-400"
+                                : "text-red-700 dark:text-red-400"
+                            }
+                          >
+                            {detail}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mb-4 rounded-lg bg-blue-50 p-4 text-sm text-blue-800 dark:bg-blue-900/20 dark:text-blue-300">
+                      <p className="font-medium">Matching order:</p>
+                      <ul className="mt-2 list-inside list-disc space-y-1">
+                        <li>
+                          <strong>Product ID</strong> (export products first to
+                          get stable IDs)
+                        </li>
+                        <li>
+                          <strong>Current SKU</strong> (case-insensitive)
+                        </li>
+                        <li>
+                          <strong>Product name</strong> (must be unique)
+                        </li>
+                      </ul>
+                      <p className="mt-2">
+                        New SKUs can be in <code>new_sku</code>,{" "}
+                        <code>SKU Number</code> or <code>SKU No</code>. If only
+                        a <code>sku</code> column exists, it is treated as the
+                        new value.
+                      </p>
+                    </div>
+
+                    {skuUpdateSkipped.length > 0 && (
+                      <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-700 dark:bg-amber-900/20">
+                        <p className="font-semibold text-amber-800 dark:text-amber-300">
+                          {skuUpdateSkipped.length} row(s) skipped
+                        </p>
+                        <ul className="mt-2 space-y-1 text-sm text-amber-700 dark:text-amber-400">
+                          {skuUpdateSkipped.slice(0, 5).map((skip, i) => (
+                            <li key={i}>
+                              Row {skip.row}: {skip.reason}
+                            </li>
+                          ))}
+                          {skuUpdateSkipped.length > 5 && (
+                            <li>... and {skuUpdateSkipped.length - 5} more</li>
+                          )}
+                        </ul>
+                      </div>
+                    )}
+
+                    {skuUpdateValidation.unmatched > 0 && (
+                      <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
+                        {skuUpdateValidation.unmatched} row(s) could not be
+                        matched to a product and will be skipped.
+                      </div>
+                    )}
+
+                    {skuUpdateValidation.duplicatesInFile.length > 0 && (
+                      <div className="mb-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-700 dark:bg-red-900/20 dark:text-red-300">
+                        <p className="font-semibold">Duplicate SKUs in file</p>
+                        <p className="mt-1">
+                          {skuUpdateValidation.duplicatesInFile.join(", ")}
+                        </p>
+                      </div>
+                    )}
+
+                    {skuUpdateValidation.conflicts.length > 0 && (
+                      <div className="mb-4 rounded-lg border border-orange-200 bg-orange-50 p-4 text-sm text-orange-800 dark:border-orange-700 dark:bg-orange-900/20 dark:text-orange-300">
+                        <p className="font-semibold">
+                          SKUs already used by other products
+                        </p>
+                        <p className="mt-1">
+                          {skuUpdateValidation.conflicts.join(", ")}
+                        </p>
+                      </div>
+                    )}
+
+                    {skuUpdatePreview.length > 0 ? (
+                      <div className="overflow-hidden rounded-lg border-2 border-gray-200 dark:border-gray-600">
+                        <table className="w-full">
+                          <thead className="bg-gray-50 dark:bg-gray-700">
+                            <tr>
+                              {[
+                                "Row",
+                                "Product",
+                                "Matched via",
+                                "Current SKU",
+                                "New SKU",
+                                "Actions",
+                              ].map((header) => (
+                                <th
+                                  key={header}
+                                  className="px-4 py-3 text-left text-xs font-medium tracking-wider text-gray-500 uppercase dark:text-gray-400"
+                                >
+                                  {header}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-200 bg-white dark:divide-gray-600 dark:bg-gray-800">
+                            {skuUpdatePreview.map((row, index) => (
+                              <tr key={index} className="hover:bg-gray-50 dark:hover:bg-gray-700">
+                                <td className="px-4 py-3 text-xs text-gray-500">
+                                  {row.rowNumber}
+                                </td>
+                                <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
+                                  <div className="max-w-[220px] truncate">
+                                    {row.productName || "—"}
+                                  </div>
+                                  {row.issue && (
+                                    <div className="text-xs text-amber-600">
+                                      {row.issue}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 text-xs text-gray-500">
+                                  {row.matchMethod || "—"}
+                                </td>
+                                <td className="px-4 py-3 font-mono text-xs text-gray-500">
+                                  {row.currentSku || "—"}
+                                </td>
+                                <td className="px-4 py-3 font-mono text-sm">
+                                  <input
+                                    type="text"
+                                    value={row.newSku || ""}
+                                    onChange={(e) =>
+                                      handleEditSkuUpdateRow(
+                                        index,
+                                        e.target.value,
+                                      )
+                                    }
+                                    placeholder="Enter SKU"
+                                    className={`w-full rounded border px-2 py-1 font-mono text-xs uppercase ${
+                                      skuUpdateValidation.duplicatesInFile.includes(
+                                        row.newSku || "",
+                                      ) ||
+                                      skuUpdateValidation.conflicts.includes(
+                                        row.newSku || "",
+                                      )
+                                        ? "border-red-300 bg-red-50"
+                                        : "border-gray-200 focus:border-[#2F2582] dark:border-gray-600 dark:bg-gray-700"
+                                    }`}
+                                  />
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <button
+                                    onClick={() =>
+                                      handleRemoveFromSkuUpdatePreview(index)
+                                    }
+                                    disabled={isUpdatingSkus}
+                                    className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                                    title="Remove row"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mb-4 flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-gray-200 py-12 dark:border-gray-600">
+                        <Package className="h-12 w-12 text-gray-400" />
+                        <p className="mt-2 text-sm text-gray-500">
+                          No valid rows to update
+                        </p>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="flex gap-3 border-t border-gray-100 px-6 py-4 dark:border-gray-700">
+                {skuUpdateSummary ? (
+                  <Button
+                    onClick={handleCloseSkuUpdateModal}
+                    className="flex-1 bg-[#2F2582] hover:bg-[#241c66]"
+                  >
+                    Done
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      onClick={handleDownloadSkuUpdateTemplate}
+                      variant="outline"
+                      className="dark:border-gray-600 dark:text-gray-300"
+                    >
+                      <FileSpreadsheet className="mr-2 h-4 w-4" />
+                      Template
+                    </Button>
+                    <Button
+                      onClick={handleCloseSkuUpdateModal}
+                      variant="outline"
+                      disabled={isUpdatingSkus}
+                      className="flex-1 dark:border-gray-600 dark:text-gray-300"
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      onClick={handleBulkSkuUpdate}
+                      disabled={
+                        isUpdatingSkus ||
+                        skuUpdatePreview.length === 0 ||
+                        skuUpdateValidation.duplicatesInFile.length > 0 ||
+                        skuUpdateValidation.conflicts.length > 0
+                      }
+                      className="flex-1 bg-[#2F2582] hover:bg-[#241c66]"
+                    >
+                      {isUpdatingSkus ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Updating...
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw className="mr-2 h-4 w-4" />
+                          Update {skuUpdatePreview.length} SKU(s)
                         </>
                       )}
                     </Button>

@@ -26,7 +26,7 @@ export function RecoveryRedirect() {
     // Listen for Supabase PASSWORD_RECOVERY auth event
     const {
       data: { subscription },
-    } = supabaseClient.auth.onAuthStateChange((event) => {
+    } = supabaseClient.auth.onAuthStateChange((event: string) => {
       if (event === "PASSWORD_RECOVERY" && pathname !== "/reset-password") {
         router.replace("/reset-password");
       }

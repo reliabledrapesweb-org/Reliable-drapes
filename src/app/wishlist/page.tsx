@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { Breadcrumb, ComingSoonNotice, ConfirmModal } from "@/components/shared";
@@ -9,6 +9,8 @@ import { Heart, ArrowLeft, ArrowRight, AlertTriangle } from "lucide-react";
 import { useToast, ToastContainer } from "@/components/ui/Toast";
 import { ShopProductCard } from "@/components/features/shop/ShopProductCard";
 import type { Product } from "@/lib/actions/products";
+import { getProductAvailability } from "@/lib/actions/products";
+import { isProductSoldOut } from "@/lib/utils/availability";
 import { useCommerceFeatures } from "@/components/providers";
 import type { WishlistItem } from "@/lib/store";
 
@@ -17,6 +19,9 @@ export default function WishlistPage() {
   const { items, clearWishlist } = useWishlistStore();
   const { addItem } = useCartStore();
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [availability, setAvailability] = useState<
+    Record<string, Pick<Product, "stock_quantity" | "is_sold_out">>
+  >({});
   const {
     commerceFeaturesEnabled,
     comingSoonMessage,
@@ -26,6 +31,11 @@ export default function WishlistPage() {
   const handleAddToCart = (productId: string) => {
     const item = items.find((i) => i.productId === productId);
     if (!item) return;
+
+    if (isProductSoldOut(availability[productId])) {
+      addToast(`${item.name} is sold out`, "error", 3000);
+      return;
+    }
 
     addItem({
       productId: item.productId,
@@ -37,6 +47,29 @@ export default function WishlistPage() {
     addToast(`${item.name} added to cart!`, "success", 3000);
   };
 
+  const wishlistProductKey = [...new Set(items.map((i) => i.productId))]
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!wishlistProductKey) {
+      setAvailability({});
+      return;
+    }
+
+    getProductAvailability(wishlistProductKey.split(",")).then((result) => {
+      if (!cancelled && result.success && result.data) {
+        setAvailability(result.data);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [wishlistProductKey]);
+
   // Map WishlistItem to a Product object for ShopProductCard
   const mapItemToProduct = (item: WishlistItem): Product => ({
     id: item.productId,
@@ -47,6 +80,8 @@ export default function WishlistPage() {
     image_url: item.image,
     description: null,
     created_at: new Date().toISOString(),
+    stock_quantity: availability[item.productId]?.stock_quantity ?? null,
+    is_sold_out: availability[item.productId]?.is_sold_out ?? false,
   });
 
   if (isCommerceFeaturesLoading) {

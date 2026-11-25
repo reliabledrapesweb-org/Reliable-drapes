@@ -137,6 +137,23 @@ NEXT_PUBLIC_APP_URL=http://localhost:3000
 npm run dev
 ```
 
+### Bulk SKU updates
+
+From `/admin/products`, use **Export** to download the catalog (the sheet now
+includes the product `id`), add a `new_sku` column, then click **Update SKUs**
+and upload the edited sheet. A **Template** button inside the update dialog
+generates a starter file.
+
+Rows are matched to existing products in this order: product `id`, current
+`sku`, then unique product `name`. Accepted new-SKU headers are `new_sku`,
+`SKU Number`, `SKU No` (also `updated_sku` / `update_sku`). If a sheet has only
+one SKU column, that column is treated as the new value.
+
+The update is rejected if the file contains duplicate product IDs, duplicate
+new SKUs, or a SKU already owned by a product outside the file. SKUs can be
+reassigned or swapped between products in the same file. SKUs are normalized
+to trimmed uppercase, and the database enforces case-insensitive uniqueness.
+
 ### Available Scripts
 
 ```bash

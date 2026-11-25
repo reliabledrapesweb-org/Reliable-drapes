@@ -6,6 +6,7 @@ import { Search, X, Loader2, BookOpen, ShoppingBag } from "lucide-react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { getProducts, type Product } from "@/lib/actions/products";
+import { isProductSoldOut } from "@/lib/utils/availability";
 import { getCatalogues, type Catalogue } from "@/lib/actions/catalogues";
 import { DEFAULT_PRODUCT_IMAGE } from "@/lib/constants/app";
 import { useCommerceFeatures } from "@/components/providers";
@@ -291,9 +292,16 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                                   />
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <h4 className="line-clamp-1 text-sm font-semibold text-[#161616]">
-                                    {product.name}
-                                  </h4>
+                                  <div className="flex items-center gap-2">
+                                    <h4 className="line-clamp-1 text-sm font-semibold text-[#161616]">
+                                      {product.name}
+                                    </h4>
+                                    {isProductSoldOut(product) && (
+                                      <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600">
+                                        Sold out
+                                      </span>
+                                    )}
+                                  </div>
                                   {product.description && (
                                     <p className="mt-0.5 line-clamp-1 text-xs text-[#898989]">
                                       {product.description}

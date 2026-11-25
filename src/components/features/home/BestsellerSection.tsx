@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { getCollectionProducts, type Product } from "@/lib/actions/products";
 import { DEFAULT_PRODUCT_IMAGE } from "@/lib/constants/app";
+import { isProductSoldOut } from "@/lib/utils/availability";
 
 export function BestsellerSection() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -171,10 +172,17 @@ function BestsellerCard({
           height={800}
           src={product.image_url || DEFAULT_PRODUCT_IMAGE}
           alt={product.name}
-          className="h-full w-full object-cover"
+          className={`h-full w-full object-cover ${isProductSoldOut(product) ? "grayscale brightness-95" : ""}`}
           sizes="(max-width: 1024px) 100vw, 50vw"
         />
         <div className="absolute inset-0 bg-linear-to-b from-transparent from-46% to-black/80" />
+        {isProductSoldOut(product) && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/20">
+            <span className="text-2xl font-extrabold tracking-[0.15em] text-white uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
+              Sold Out
+            </span>
+          </div>
+        )}
         <div className="absolute right-6 bottom-6 left-6 z-20">
           {isMobile ? (
             <h3 className="mb-2 tracking-widest text-white uppercase">

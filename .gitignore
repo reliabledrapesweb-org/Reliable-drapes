@@ -42,8 +42,9 @@ yarn-error.log*
 # vercel
 .vercel
 
-# cloudflare (OpenNext build output)
+# cloudflare (OpenNext build output and local dev state)
 .open-next
+.wrangler/
 
 # claude code
 .claude/settings.local.json

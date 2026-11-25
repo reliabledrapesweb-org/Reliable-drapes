@@ -60,12 +60,22 @@ async function calculateOrderPricing(
   items: PricedOrderItem[],
   discount: number = 0,
 ) {
-  const admin = getAdminSupabase();
   const uniqueProductIds = [...new Set(items.map((item) => item.product_id))];
 
+  const productInfoMap = new Map<
+    string,
+    {
+      name: string;
+      price: number;
+      stock_quantity: number | null;
+      is_sold_out: boolean;
+    }
+  >();
+
+  const admin = getAdminSupabase();
   const { data: products, error } = await admin
     .from("products")
-    .select("id, price")
+    .select("id, name, price, stock_quantity, is_sold_out")
     .in("id", uniqueProductIds);
 
   if (error) {
@@ -76,13 +86,20 @@ async function calculateOrderPricing(
     };
   }
 
-  const productPriceMap = new Map<string, number>();
   for (const product of products || []) {
-    productPriceMap.set(product.id, Number(product.price ?? 0));
+    productInfoMap.set(product.id, {
+      name: product.name,
+      price: Number(product.price ?? 0),
+      stock_quantity:
+        product.stock_quantity === null || product.stock_quantity === undefined
+          ? null
+          : Number(product.stock_quantity),
+      is_sold_out: Boolean(product.is_sold_out),
+    });
   }
 
   const missingProducts = uniqueProductIds.filter(
-    (id) => !productPriceMap.has(id),
+    (id) => !productInfoMap.has(id),
   );
   if (missingProducts.length > 0) {
     return {
@@ -92,10 +109,47 @@ async function calculateOrderPricing(
     };
   }
 
+  // Quantity is aggregated per product because the same product can appear in
+  // multiple cart lines (for example, different variants).
+  const requestedQuantity = new Map<string, number>();
+  for (const item of items) {
+    requestedQuantity.set(
+      item.product_id,
+      (requestedQuantity.get(item.product_id) ?? 0) + item.quantity,
+    );
+  }
+
+  const unavailableProducts: string[] = [];
+  for (const [productId, quantity] of requestedQuantity) {
+    const info = productInfoMap.get(productId);
+    if (!info) continue;
+
+    if (info.is_sold_out) {
+      unavailableProducts.push(`${info.name} is sold out`);
+      continue;
+    }
+
+    if (info.stock_quantity !== null && quantity > info.stock_quantity) {
+      unavailableProducts.push(
+        info.stock_quantity <= 0
+          ? `${info.name} is sold out`
+          : `Only ${info.stock_quantity} left of ${info.name}`,
+      );
+    }
+  }
+
+  if (unavailableProducts.length > 0) {
+    return {
+      success: false as const,
+      error: `Some items are unavailable: ${unavailableProducts.join("; ")}. Please update your cart.`,
+      details: { unavailableProducts },
+    };
+  }
+
   const pricedItems: PricedOrderItem[] = items.map((item) => ({
     product_id: item.product_id,
     quantity: item.quantity,
-    price_snapshot: productPriceMap.get(item.product_id) ?? 0,
+    price_snapshot: productInfoMap.get(item.product_id)?.price ?? 0,
   }));
 
   const subtotal = pricedItems.reduce(
@@ -160,6 +214,49 @@ function revalidateOrderPaths(orderId: string) {
   revalidatePath("/admin/orders");
   revalidatePath(`/admin/orders/${orderId}`);
   revalidatePath("/admin");
+}
+
+/**
+ * Decrement tracked product stock once per paid order.
+ *
+ * `orders.stock_decremented_at` acts as an atomic claim so concurrent
+ * finalization (verify route + webhook) cannot double-decrement. Failures are
+ * swallowed so a stock bookkeeping issue never blocks a confirmed payment.
+ */
+async function decrementStockForPaidOrder(orderId: string) {
+  try {
+    const admin = getAdminSupabase();
+
+    const { data: items, error: itemsError } = await admin
+      .from("order_items")
+      .select("product_id, quantity")
+      .eq("order_id", orderId);
+
+    if (itemsError || !items || items.length === 0) return;
+
+    const { data: claimed, error: claimError } = await admin
+      .from("orders")
+      .update({ stock_decremented_at: new Date().toISOString() })
+      .eq("id", orderId)
+      .is("stock_decremented_at", null)
+      .select("id")
+      .maybeSingle();
+
+    if (claimError || !claimed) return;
+
+    await admin.rpc("decrement_product_stock", {
+      p_items: items.map((item) => ({
+        product_id: item.product_id,
+        quantity: item.quantity,
+      })),
+    });
+
+    revalidatePath("/");
+    revalidatePath("/shop");
+    revalidatePath("/admin/products");
+  } catch {
+    // Availability bookkeeping must never break payment finalization.
+  }
 }
 
 export async function createPendingOrderAction(data: {
@@ -348,6 +445,8 @@ export async function finalizePaidOrderAction(data: {
   }
 
   if (!alreadyCaptured) {
+    await decrementStockForPaidOrder(data.orderId);
+
     if (order.coupon_code) {
       const { data: coupon } = await admin
         .from("coupons")
