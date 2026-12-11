@@ -1,6 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { verifyAdmin } from "@/lib/utils/admin-auth";
+import { revalidateOrderPaths } from "@/lib/payments/order-cache";
 import { z } from "zod";
 import { createNotification } from "@/lib/actions/notifications";
 import { validateCouponAction } from "@/lib/actions/coupons";
@@ -173,92 +175,6 @@ async function calculateOrderPricing(
   };
 }
 
-async function createOrderNotifications(orderId: string, userId: string) {
-  await createNotification({
-    user_id: userId,
-    title: "Order Placed Successfully",
-    message: `Your order #${orderId.slice(0, 8)} has been placed successfully.`,
-    type: "success",
-    link: `/profile?tab=orders`,
-  });
-
-  try {
-    const admin = getAdminSupabase();
-    const { data: adminUsers } = await admin
-      .from("profiles")
-      .select("id")
-      .eq("role", "admin");
-
-    if (adminUsers && adminUsers.length > 0) {
-      await Promise.all(
-        adminUsers.map((adminUser) =>
-          createNotification({
-            user_id: adminUser.id,
-            title: "New Paid Order Received",
-            message: `Order #${orderId.slice(0, 8)} has been paid and requires processing.`,
-            type: "info",
-            link: `/admin/orders`,
-          }),
-        ),
-      );
-    }
-  } catch {
-    // Keep payment/order flow resilient to notification issues.
-  }
-}
-
-function revalidateOrderPaths(orderId: string) {
-  revalidatePath("/cart");
-  revalidatePath("/profile?tab=orders");
-  revalidatePath("/profile/orders");
-  revalidatePath("/admin/orders");
-  revalidatePath(`/admin/orders/${orderId}`);
-  revalidatePath("/admin");
-}
-
-/**
- * Decrement tracked product stock once per paid order.
- *
- * `orders.stock_decremented_at` acts as an atomic claim so concurrent
- * finalization (verify route + webhook) cannot double-decrement. Failures are
- * swallowed so a stock bookkeeping issue never blocks a confirmed payment.
- */
-async function decrementStockForPaidOrder(orderId: string) {
-  try {
-    const admin = getAdminSupabase();
-
-    const { data: items, error: itemsError } = await admin
-      .from("order_items")
-      .select("product_id, quantity")
-      .eq("order_id", orderId);
-
-    if (itemsError || !items || items.length === 0) return;
-
-    const { data: claimed, error: claimError } = await admin
-      .from("orders")
-      .update({ stock_decremented_at: new Date().toISOString() })
-      .eq("id", orderId)
-      .is("stock_decremented_at", null)
-      .select("id")
-      .maybeSingle();
-
-    if (claimError || !claimed) return;
-
-    await admin.rpc("decrement_product_stock", {
-      p_items: items.map((item) => ({
-        product_id: item.product_id,
-        quantity: item.quantity,
-      })),
-    });
-
-    revalidatePath("/");
-    revalidatePath("/shop");
-    revalidatePath("/admin/products");
-  } catch {
-    // Availability bookkeeping must never break payment finalization.
-  }
-}
-
 export async function createPendingOrderAction(data: {
   items: Array<{ product_id: string; quantity: number }>;
   coupon_code?: string;
@@ -384,158 +300,6 @@ export async function createOrderAction(data: {
   });
 }
 
-export async function finalizePaidOrderAction(data: {
-  orderId: string;
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
-  razorpay_signature?: string | null;
-}) {
-  const admin = getAdminSupabase();
-
-  const { data: order, error: orderErr } = await admin
-    .from("orders")
-    .select(
-      "id, user_id, status, payment_status, payment_order_id, coupon_code",
-    )
-    .eq("id", data.orderId)
-    .single();
-
-  if (orderErr || !order) {
-    return {
-      success: false,
-      error: "Order not found",
-      details: orderErr?.message,
-    };
-  }
-
-  if (
-    order.payment_order_id &&
-    order.payment_order_id !== data.razorpay_order_id
-  ) {
-    return {
-      success: false,
-      error: "Payment order mismatch",
-    };
-  }
-
-  const alreadyCaptured = order.payment_status === "captured";
-
-  const { data: updated, error: updateError } = await admin
-    .from("orders")
-    .update({
-      status: "processing",
-      payment_status: "captured",
-      payment_order_id: data.razorpay_order_id,
-      payment_id: data.razorpay_payment_id,
-      payment_signature: data.razorpay_signature ?? null,
-      payment_error_code: null,
-      payment_error_description: null,
-      payment_captured_at: new Date().toISOString(),
-    })
-    .eq("id", data.orderId)
-    .select()
-    .single();
-
-  if (updateError) {
-    return {
-      success: false,
-      error: "Failed to finalize paid order",
-      details: updateError.message,
-    };
-  }
-
-  if (!alreadyCaptured) {
-    await decrementStockForPaidOrder(data.orderId);
-
-    if (order.coupon_code) {
-      const { data: coupon } = await admin
-        .from("coupons")
-        .select("id, current_uses")
-        .eq("code", order.coupon_code)
-        .single();
-      if (coupon) {
-        await admin
-          .from("coupons")
-          .update({ current_uses: (coupon.current_uses ?? 0) + 1 })
-          .eq("id", coupon.id);
-      }
-    }
-    if (order.user_id) {
-      await createOrderNotifications(data.orderId, order.user_id);
-    }
-  }
-
-  revalidateOrderPaths(data.orderId);
-
-  return {
-    success: true,
-    order: updated,
-  };
-}
-
-export async function markOrderPaymentFailedAction(data: {
-  orderId: string;
-  payment_order_id?: string | null;
-  payment_id?: string | null;
-  error_code?: string | null;
-  error_description?: string | null;
-}) {
-  const admin = getAdminSupabase();
-
-  const { data: updated, error } = await admin
-    .from("orders")
-    .update({
-      payment_status: "failed",
-      payment_order_id: data.payment_order_id ?? null,
-      payment_id: data.payment_id ?? null,
-      payment_error_code: data.error_code ?? null,
-      payment_error_description: data.error_description ?? null,
-    })
-    .eq("id", data.orderId)
-    .select()
-    .single();
-
-  if (error) {
-    return {
-      success: false,
-      error: "Failed to update failed payment state",
-      details: error.message,
-    };
-  }
-
-  revalidateOrderPaths(data.orderId);
-  return { success: true, order: updated };
-}
-
-export async function recordPaymentEventAction(data: {
-  order_id?: string | null;
-  provider: string;
-  event_type: string;
-  provider_event_id?: string | null;
-  payload: Record<string, unknown>;
-}) {
-  const admin = getAdminSupabase();
-
-  const { error } = await admin.from("payment_events").insert({
-    order_id: data.order_id ?? null,
-    provider: data.provider,
-    event_type: data.event_type,
-    provider_event_id: data.provider_event_id ?? null,
-    payload: data.payload,
-  });
-
-  // Ignore duplicate provider_event_id writes (idempotency).
-  if (error && error.code !== "23505") {
-    return {
-      success: false,
-      error: "Failed to record payment event",
-      details: error.message,
-    };
-  }
-
-  return { success: true };
-}
-
 export async function getOrdersAction() {
   const auth = await getAuthenticatedUser();
   if ("error" in auth) {
@@ -586,8 +350,11 @@ export async function getAdminOrdersAction(
   limit: number = 10,
   status?: string,
 ) {
-  const auth = await getAuthenticatedUser();
-  if ("error" in auth) return { success: false, ...auth };
+  try {
+    await verifyAdmin();
+  } catch {
+    return { success: false, error: "Admin access required" };
+  }
 
   const admin = getAdminSupabase();
   const offset = (page - 1) * limit;
@@ -678,8 +445,11 @@ export async function getAdminOrdersAction(
 }
 
 export async function getOrderByIdAction(orderId: string) {
-  const auth = await getAuthenticatedUser();
-  if ("error" in auth) return { success: false, ...auth };
+  try {
+    await verifyAdmin();
+  } catch {
+    return { success: false, error: "Admin access required" };
+  }
 
   const admin = getAdminSupabase();
 
@@ -723,8 +493,11 @@ export async function getOrderByIdAction(orderId: string) {
 }
 
 export async function updateOrderStatusAction(orderId: string, status: string) {
-  const auth = await getAuthenticatedUser();
-  if ("error" in auth) return { success: false, ...auth };
+  try {
+    await verifyAdmin();
+  } catch {
+    return { success: false, error: "Admin access required" };
+  }
 
   const admin = getAdminSupabase();
 
@@ -755,8 +528,11 @@ export async function updateOrderStatusAction(orderId: string, status: string) {
 }
 
 export async function getRecentOrdersAction(limit: number = 5) {
-  const auth = await getAuthenticatedUser();
-  if ("error" in auth) return { success: false, ...auth };
+  try {
+    await verifyAdmin();
+  } catch {
+    return { success: false, error: "Admin access required" };
+  }
 
   const admin = getAdminSupabase();
 
@@ -792,8 +568,11 @@ export async function updateOrderTrackingAction(
     invoice_url?: string;
   },
 ) {
-  const auth = await getAuthenticatedUser();
-  if ("error" in auth) return { success: false, ...auth };
+  try {
+    await verifyAdmin();
+  } catch {
+    return { success: false, error: "Admin access required" };
+  }
 
   const admin = getAdminSupabase();
 

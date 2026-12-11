@@ -60,7 +60,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (order.payment_status === "captured") {
+    if (["captured", "refunded"].includes(order.payment_status)) {
       return NextResponse.json(
         { success: false, error: "Order is already paid" },
         { status: 409 },
@@ -95,16 +95,26 @@ export async function POST(request: Request) {
         },
       });
 
-      razorpayOrderId = createdOrder.id;
-
-      await admin
+      const { data: saved, error: saveError } = await admin
         .from("orders")
         .update({
           payment_order_id: createdOrder.id,
           payment_currency: createdOrder.currency,
           payment_amount: amount,
         })
-        .eq("id", order.id);
+        .eq("id", order.id)
+        .is("payment_order_id", null)
+        .in("payment_status", ["created", "failed"])
+        .select("payment_order_id")
+        .maybeSingle();
+
+      if (saveError || !saved) {
+        return NextResponse.json(
+          { success: false, error: "Could not save payment order. Please retry." },
+          { status: saveError ? 500 : 409 },
+        );
+      }
+      razorpayOrderId = saved.payment_order_id;
     }
 
     return NextResponse.json({

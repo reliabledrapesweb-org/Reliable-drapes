@@ -3,7 +3,7 @@ import {
   finalizePaidOrderAction,
   markOrderPaymentFailedAction,
   recordPaymentEventAction,
-} from "@/lib/actions/orders";
+} from "@/lib/payments/order-lifecycle";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { verifyRazorpayWebhookSignature } from "@/lib/payments/razorpay";
 
@@ -87,30 +87,32 @@ export async function POST(request: Request) {
     }
 
     if (eventType === "payment.captured") {
-      await finalizePaidOrderAction({
+      const result = await finalizePaidOrderAction({
         orderId,
         razorpay_order_id: paymentEntity.order_id,
         razorpay_payment_id: paymentEntity.id,
         razorpay_signature: null,
       });
+      if (!result.success) return NextResponse.json({ success: false }, { status: 500 });
     }
 
     if (eventType === "payment.authorized") {
       const admin = getAdminSupabase();
-      await admin
+      const { error } = await admin
         .from("orders")
         .update({
           payment_status: "authorized",
-          payment_order_id: paymentEntity.order_id || null,
           payment_id: paymentEntity.id || null,
           payment_error_code: null,
           payment_error_description: null,
         })
-        .eq("id", orderId);
+        .eq("id", orderId)
+        .eq("payment_status", "created");
+      if (error) return NextResponse.json({ success: false }, { status: 500 });
     }
 
     if (eventType === "payment.failed") {
-      await markOrderPaymentFailedAction({
+      const result = await markOrderPaymentFailedAction({
         orderId,
         payment_order_id: paymentEntity.order_id || null,
         payment_id: paymentEntity.id || null,
@@ -118,6 +120,7 @@ export async function POST(request: Request) {
         error_description:
           paymentEntity.error_description || "Payment failed at gateway",
       });
+      if (!result.success) return NextResponse.json({ success: false }, { status: 500 });
     }
 
     return NextResponse.json({ success: true });

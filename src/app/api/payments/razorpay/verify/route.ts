@@ -2,9 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   finalizePaidOrderAction,
-  markOrderPaymentFailedAction,
   recordPaymentEventAction,
-} from "@/lib/actions/orders";
+} from "@/lib/payments/order-lifecycle";
 import { verifyRazorpayPaymentSignature } from "@/lib/payments/razorpay";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { supabaseServer } from "@/lib/supabase/server";
@@ -63,7 +62,6 @@ export async function POST(request: Request) {
     }
 
     if (
-      order.payment_order_id &&
       order.payment_order_id !== parsed.data.razorpay_order_id
     ) {
       return NextResponse.json(
@@ -79,14 +77,6 @@ export async function POST(request: Request) {
     });
 
     if (!isSignatureValid) {
-      await markOrderPaymentFailedAction({
-        orderId: parsed.data.orderId,
-        payment_order_id: parsed.data.razorpay_order_id,
-        payment_id: parsed.data.razorpay_payment_id,
-        error_code: "invalid_signature",
-        error_description: "Signature verification failed",
-      });
-
       await recordPaymentEventAction({
         order_id: parsed.data.orderId,
         provider: "razorpay",

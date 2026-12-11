@@ -43,6 +43,7 @@ function createChainableMock(finalValue: any) {
 
 // Mock dependencies
 const mockAdminClient = {
+  rpc: vi.fn(),
   from: vi.fn(),
 };
 
@@ -99,18 +100,19 @@ describe("Order Actions", () => {
 
       const createdOrder = { id: "order-1", user_id: "user-123", total: 1000 };
 
-      const chainable = createChainableMock({
-        data: createdOrder,
+      mockAdminClient.from.mockReturnValue(createChainableMock({
+        data: [{ id: orderData.items[0].product_id, price: 500 }],
         error: null,
-      });
-      mockAdminClient.from.mockReturnValue(chainable);
+      }));
+      mockAdminClient.rpc.mockResolvedValueOnce({ data: createdOrder, error: null });
 
       const result = await createOrderAction(orderData);
 
       expect(result.success).toBe(true);
       expect((result as any).orderId).toBe("order-1");
-      expect(mockAdminClient.from).toHaveBeenCalledWith("orders");
-      expect(mockAdminClient.from).toHaveBeenCalledWith("order_items");
+      expect(mockAdminClient.rpc).toHaveBeenCalledWith("create_order_with_items", expect.objectContaining({
+        p_items: [{ product_id: orderData.items[0].product_id, quantity: 2, price_snapshot: 500 }],
+      }));
     });
 
     test("returns error for invalid input", async () => {
@@ -124,14 +126,13 @@ describe("Order Actions", () => {
     test("handles database error", async () => {
       const orderData = {
         total: 1000,
-        items: [],
+        items: [{ product_id: "123e4567-e89b-12d3-a456-426614174000", quantity: 2 }],
       };
-
-      const chainable = createChainableMock({
-        data: null,
-        error: { message: "DB Error" },
-      });
-      mockAdminClient.from.mockReturnValue(chainable);
+      mockAdminClient.from.mockReturnValue(createChainableMock({
+        data: [{ id: orderData.items[0].product_id, price: 500 }],
+        error: null,
+      }));
+      mockAdminClient.rpc.mockResolvedValueOnce({ data: null, error: { message: "DB Error" } });
 
       const result = await createOrderAction(orderData);
 
@@ -182,30 +183,16 @@ describe("Order Actions", () => {
         data: [{ id: productId, price: 1000 }],
         error: null,
       });
-      const insertChainable = createChainableMock({
-        data: createdOrder,
-        error: null,
-      });
-      const itemsChainable = createChainableMock({
-        data: null,
-        error: null,
-      });
-
-      let callCount = 0;
-      mockAdminClient.from.mockImplementation((table: string) => {
-        if (table === "products") return productsChainable;
-        if (table === "orders") {
-          callCount++;
-          return insertChainable;
-        }
-        if (table === "order_items") return itemsChainable;
-        return createChainableMock({ data: null, error: null });
-      });
+      mockAdminClient.from.mockReturnValue(productsChainable);
+      mockAdminClient.rpc.mockResolvedValueOnce({ data: createdOrder, error: null });
 
       const result = await createPendingOrderAction(orderData);
 
       expect(result.success).toBe(true);
       expect(validateCouponAction).toHaveBeenCalledWith("SAVE10", 1000);
+      expect(mockAdminClient.rpc).toHaveBeenCalledWith("create_order_with_items", expect.objectContaining({
+        p_coupon_code: "SAVE10", p_discount_amount: 100, p_total: 950,
+      }));
     });
 
     test("returns error when coupon validation fails", async () => {
@@ -264,6 +251,16 @@ describe("Order Actions", () => {
   });
 
   describe("getAdminOrdersAction", () => {
+    beforeEach(() => {
+      mockServerClient.from.mockReturnValue(createChainableMock({ data: { role: "admin" }, error: null }));
+    });
+
+    test("denies a signed-in customer access to admin orders", async () => {
+      mockServerClient.from.mockReturnValue(createChainableMock({ data: { role: "customer" }, error: null }));
+      expect((await getAdminOrdersAction()).success).toBe(false);
+      expect(mockAdminClient.from).not.toHaveBeenCalled();
+    });
+
     test("fetches all orders with pagination", async () => {
       const mockOrders = [{ id: "order-1", user_id: "user-123", total: 100 }];
 
@@ -302,6 +299,10 @@ describe("Order Actions", () => {
   });
 
   describe("updateOrderStatusAction", () => {
+    beforeEach(() => {
+      mockServerClient.from.mockReturnValue(createChainableMock({ data: { role: "admin" }, error: null }));
+    });
+
     test("updates status successfully", async () => {
       const updatedOrder = {
         id: "order-1",
