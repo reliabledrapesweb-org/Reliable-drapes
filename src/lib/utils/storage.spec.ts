@@ -140,7 +140,7 @@ describe("Storage Utils", () => {
       // 1024 bytes file, limit 0.0001 MB (approx 100 bytes)
       const result = validateFile(validFile, ["image/png"], 0.0001);
       expect(result.valid).toBe(false);
-      expect(result.error).toContain("File size exceeds");
+      expect(result.error).toMatch(/File size .*exceeds 0\.0001MB limit/);
     });
   });
 });

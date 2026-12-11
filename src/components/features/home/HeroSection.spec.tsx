@@ -60,7 +60,7 @@ describe("HeroSection", () => {
 
   test("renders hero content", () => {
     render(<HeroSection />);
-    expect(screen.getByText("Explore Catalogue")).toBeInTheDocument();
+    expect(screen.getByText("Explore Collections").closest("a")).toHaveAttribute("href", "/e-catalogue");
     expect(screen.getByAltText("Hero Background")).toBeInTheDocument();
   });
 

@@ -271,7 +271,7 @@ describe("Header", () => {
       expect(screen.getByTestId("search-modal")).toBeInTheDocument();
     });
 
-    test("opens coming soon modal for search when commerce features are disabled", async () => {
+    test("keeps catalogue search available when commerce features are disabled", async () => {
       const user = userEvent.setup();
       vi.mocked(useCommerceFeatures).mockReturnValue({
         commerceFeaturesEnabled: false,
@@ -284,8 +284,8 @@ describe("Header", () => {
       const searchButtons = screen.getAllByLabelText("Search");
       await user.click(searchButtons[0]);
 
-      expect(screen.getByTestId("coming-soon-modal")).toBeInTheDocument();
-      expect(screen.queryByTestId("search-modal")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("coming-soon-modal")).not.toBeInTheDocument();
+      expect(screen.getByTestId("search-modal")).toBeInTheDocument();
     });
 
     test("toggles cart when cart button is clicked", async () => {

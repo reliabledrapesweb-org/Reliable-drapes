@@ -9,6 +9,7 @@ import {
 describe('authSignupSchema', () => {
   test('validates correct signup data', () => {
     const validData = {
+      phone: '9876543210',
       email: 'user@example.com',
       password: 'SecurePass123',
       full_name: 'John Doe',
@@ -23,6 +24,7 @@ describe('authSignupSchema', () => {
 
   test('validates signup without full_name (optional field)', () => {
     const validData = {
+      phone: '9876543210',
       email: 'user@example.com',
       password: 'SecurePass123',
     };
@@ -32,6 +34,7 @@ describe('authSignupSchema', () => {
 
   test('rejects invalid email format', () => {
     const invalidData = {
+      phone: '9876543210',
       email: 'not-an-email',
       password: 'SecurePass123',
     };
@@ -41,6 +44,7 @@ describe('authSignupSchema', () => {
 
   test('rejects password shorter than 8 characters', () => {
     const invalidData = {
+      phone: '9876543210',
       email: 'user@example.com',
       password: 'Short1',
     };
@@ -48,8 +52,16 @@ describe('authSignupSchema', () => {
     expect(result.success).toBe(false);
   });
 
+  test('rejects signup without a phone number', () => {
+    expect(authSignupSchema.safeParse({
+      email: 'user@example.com',
+      password: 'SecurePass123',
+    }).success).toBe(false);
+  });
+
   test('rejects missing email', () => {
     const invalidData = {
+      phone: '9876543210',
       password: 'SecurePass123',
     };
     const result = authSignupSchema.safeParse(invalidData);
@@ -58,6 +70,7 @@ describe('authSignupSchema', () => {
 
   test('rejects missing password', () => {
     const invalidData = {
+      phone: '9876543210',
       email: 'user@example.com',
     };
     const result = authSignupSchema.safeParse(invalidData);

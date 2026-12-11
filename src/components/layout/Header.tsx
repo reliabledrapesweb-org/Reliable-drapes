@@ -67,7 +67,7 @@ export function Header() {
   }, []);
 
   // Reusable action buttons component
-  const ActionButtons = ({ isMobile = false }: { isMobile?: boolean }) => (
+  const renderActionButtons = (isMobile = false) => (
     <>
       <motion.button
         onClick={() => {
@@ -156,7 +156,7 @@ export function Header() {
   );
 
   // User avatar component
-  const UserAvatar = ({ size = "md" }: { size?: "sm" | "md" }) => {
+  const renderUserAvatar = (size: "sm" | "md") => {
     const sizeClasses =
       size === "sm" ? "h-6 w-6 md:h-7 md:w-7" : "h-7 w-7 xl:h-8 xl:w-8";
 
@@ -186,7 +186,7 @@ export function Header() {
   };
 
   // Reusable user menu component
-  const UserMenu = ({ isMobile = false }: { isMobile?: boolean }) =>
+  const renderUserMenu = (isMobile = false) =>
     user ? (
       <div className="relative">
         <motion.button
@@ -198,7 +198,7 @@ export function Header() {
           whileHover={{ scale: 1.1, opacity: isMobile ? 1 : 0.8 }}
           transition={{ duration: 0.2 }}
         >
-          <UserAvatar size={isMobile ? "sm" : "md"} />
+          {renderUserAvatar(isMobile ? "sm" : "md")}
         </motion.button>
 
         {showUserMenu && (
@@ -387,16 +387,16 @@ export function Header() {
           {/* DESKTOP ACTIONS */}
           <div className="hidden shrink-0 items-center gap-2 lg:flex xl:gap-3">
             <div className="flex items-center gap-2 xl:gap-3">
-              <ActionButtons />
+              {renderActionButtons()}
             </div>
-            <UserMenu />
+            {renderUserMenu()}
             <GemLogo />
           </div>
 
           {/* MOBILE/TABLET ACTIONS */}
           <div className="flex items-center gap-2.5 md:gap-3.5 lg:hidden">
-            <ActionButtons isMobile={true} />
-            <UserMenu isMobile={true} />
+            {renderActionButtons(true)}
+            {renderUserMenu(true)}
 
             {/* MENU BUTTON */}
             <motion.button

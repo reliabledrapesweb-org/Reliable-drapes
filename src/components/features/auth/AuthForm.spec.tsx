@@ -280,6 +280,7 @@ describe("AuthForm", () => {
     test("shows error when passwords do not match in signup mode", async () => {
       const user = userEvent.setup();
       render(<AuthForm mode="signup" />);
+      await user.type(screen.getByLabelText(/phone number/i), "9876543210");
 
       await user.type(
         screen.getByLabelText(/email address/i),
@@ -454,6 +455,7 @@ describe("AuthForm", () => {
       });
 
       render(<AuthForm mode="signup" />);
+      await user.type(screen.getByLabelText(/phone number/i), "9876543210");
 
       await user.type(screen.getByPlaceholderText("John Doe"), "Test User");
       await user.type(
@@ -473,6 +475,7 @@ describe("AuthForm", () => {
 
       await waitFor(() => {
         expect(mockSignupAction).toHaveBeenCalledWith({
+          phone: "9876543210",
           email: "test@example.com",
           password: "password123",
           full_name: "Test User",
@@ -488,6 +491,7 @@ describe("AuthForm", () => {
       });
 
       render(<AuthForm mode="signup" />);
+      await user.type(screen.getByLabelText(/phone number/i), "9876543210");
 
       await user.type(screen.getByPlaceholderText("John Doe"), "Test User");
       await user.type(
@@ -521,6 +525,7 @@ describe("AuthForm", () => {
       });
 
       render(<AuthForm mode="signup" />);
+      await user.type(screen.getByLabelText(/phone number/i), "9876543210");
 
       await user.type(screen.getByPlaceholderText("John Doe"), "Test User");
       await user.type(

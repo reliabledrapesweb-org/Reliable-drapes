@@ -1,3 +1,4 @@
+vi.mock("@/lib/utils/admin-auth", () => ({ verifyAdmin: vi.fn().mockResolvedValue({ id: "admin" }) }));
 /**
  * Test suite for catalogue management server actions
  * Tests core functionality with proper mocking

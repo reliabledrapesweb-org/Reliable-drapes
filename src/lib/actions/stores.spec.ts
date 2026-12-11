@@ -1,3 +1,4 @@
+vi.mock("@/lib/utils/admin-auth", () => ({ verifyAdmin: vi.fn().mockResolvedValue({ id: "admin" }) }));
 import { describe, test, expect, vi, beforeEach } from "vitest";
 import {
   getStores,

@@ -60,6 +60,7 @@ describe("signupAction", () => {
     mockGetAdminSupabase.mockReturnValue(mockAdminClient);
 
     const result = await signupAction({
+      phone: "9876543210",
       email: "test@example.com",
       password: "SecurePass123",
       full_name: "Test User",
@@ -87,6 +88,7 @@ describe("signupAction", () => {
     mockGetAdminSupabase.mockReturnValue(mockAdminClient);
 
     const result = await signupAction({
+      phone: "9876543210",
       email: "test@example.com",
       password: "SecurePass123",
     });
@@ -97,6 +99,7 @@ describe("signupAction", () => {
 
   test("returns validation error for invalid email", async () => {
     const result = await signupAction({
+      phone: "9876543210",
       email: "invalid-email",
       password: "SecurePass123",
     });
@@ -107,6 +110,7 @@ describe("signupAction", () => {
 
   test("returns validation error for short password", async () => {
     const result = await signupAction({
+      phone: "9876543210",
       email: "test@example.com",
       password: "short",
     });
@@ -141,6 +145,7 @@ describe("signupAction", () => {
     mockGetAdminSupabase.mockReturnValue(mockAdminClient);
 
     const result = await signupAction({
+      phone: "9876543210",
       email: "test@example.com",
       password: "SecurePass123",
     });
