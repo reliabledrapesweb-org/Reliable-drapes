@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { supabaseClient } from "@/lib/supabase/client";
+import { getSupabaseClient } from "@/lib/supabase/client";
 
 /**
  * Detects Supabase PASSWORD_RECOVERY events from hash fragments
@@ -23,10 +23,14 @@ export function RecoveryRedirect() {
       return;
     }
 
-    // Listen for Supabase PASSWORD_RECOVERY auth event
+    // Listen for Supabase PASSWORD_RECOVERY auth event only when a real
+    // browser client is available.
+    const client = getSupabaseClient();
+    if (!client) return;
+
     const {
       data: { subscription },
-    } = supabaseClient.auth.onAuthStateChange((event: string) => {
+    } = client.auth.onAuthStateChange((event: string) => {
       if (event === "PASSWORD_RECOVERY" && pathname !== "/reset-password") {
         router.replace("/reset-password");
       }

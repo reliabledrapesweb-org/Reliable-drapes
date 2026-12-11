@@ -6,14 +6,6 @@ const nextConfig: NextConfig = {
   // Force Next.js to use this project as tracing root.
   // Prevents incorrect workspace inference when other lockfiles exist on the machine.
   outputFileTracingRoot: path.resolve(__dirname),
-  // Ignore ESLint errors during build (fix them separately)
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
-  // Ignore TypeScript errors during build (fix them separately)
-  typescript: {
-    ignoreBuildErrors: true,
-  },
   images: {
     // Disable image optimization for Cloudflare compatibility
     // This setting works for both Vercel and Cloudflare

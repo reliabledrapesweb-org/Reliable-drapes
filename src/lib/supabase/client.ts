@@ -73,13 +73,34 @@ export function getSupabaseClient(): SupabaseClient | null {
  * Kept for backward compatibility — calls the lazy getter.
  * Returns a no-op stub when the real client is unavailable (e.g. Cloudflare edge).
  */
+const noopResult = () => ({
+  data: null,
+  error: { message: 'Supabase client unavailable' },
+});
+
+const noopAuth = {
+  getSession: () => Promise.resolve(noopResult()),
+  getUser: () => Promise.resolve(noopResult()),
+  signInWithPassword: () => Promise.resolve(noopResult()),
+  signInWithOAuth: () => Promise.resolve(noopResult()),
+  signOut: () => Promise.resolve({ error: null }),
+  updateUser: () => Promise.resolve(noopResult()),
+  setSession: () => Promise.resolve(noopResult()),
+  verifyOtp: () => Promise.resolve(noopResult()),
+  resend: () => Promise.resolve(noopResult()),
+  onAuthStateChange: () => ({
+    data: { subscription: { unsubscribe: () => {} } },
+  }),
+};
+
 const noopHandler: ProxyHandler<any> = {
   get(_target, prop) {
     const client = getSupabaseClient();
     if (!client) {
-      // Return a no-op function for method calls like .auth.getSession()
-      // so the app doesn't crash when Supabase is unavailable.
-      return () => Promise.resolve({ data: null, error: { message: 'Supabase client unavailable' } });
+      // Return safe no-op shapes so client components do not crash when
+      // Supabase is unavailable.
+      if (prop === 'auth') return noopAuth;
+      return () => Promise.resolve(noopResult());
     }
     const value = (client as any)[prop];
     return typeof value === 'function' ? value.bind(client) : value;

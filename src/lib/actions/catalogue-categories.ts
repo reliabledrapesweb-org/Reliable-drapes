@@ -186,7 +186,7 @@ export async function updateCatalogueCategory(
     await verifyAdmin();
     const supabase = getAdminSupabase();
     const { id, ...updates } = input;
-    const normalizedUpdates: Partial<CreateCatalogueCategoryInput> & {
+    const normalizedUpdates: Partial<Omit<CreateCatalogueCategoryInput, "image_url">> & {
       image_url?: string | null;
     } = {
       ...updates,

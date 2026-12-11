@@ -17,7 +17,7 @@ async function build() {
   } else if (fs.existsSync(targetWorkerPath)) {
     console.log("_worker.js already exists.");
   } else {
-    console.error("CRITICAL: Neither worker.js nor _worker.js found!");
+    throw new Error("Missing OpenNext worker bundle");
   }
 
   // 2. Handle assets
@@ -26,7 +26,7 @@ async function build() {
     copyRecursiveSync(assetsDir, openNextDir);
     console.log("Assets flattened successfully.");
   } else {
-    console.log("No assets directory found to flatten.");
+    throw new Error("Missing OpenNext static assets");
   }
 
   // 3. Handle _routes.json (ensure it's in the root of .open-next)
