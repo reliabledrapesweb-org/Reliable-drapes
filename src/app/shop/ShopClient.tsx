@@ -187,6 +187,7 @@ export default function ShopClient({
       filtered = filtered.filter(
         (product) =>
           product.name.toLowerCase().includes(normalizedQuery) ||
+          product.customer_sku?.toLowerCase().includes(normalizedQuery) ||
           (product.sku &&
             product.sku.toLowerCase().includes(normalizedQuery)) ||
           product.description?.toLowerCase().includes(normalizedQuery),

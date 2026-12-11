@@ -17,7 +17,6 @@ import {
   Truck,
   Shield,
   RotateCcw,
-  Info,
 } from "lucide-react";
 import { Breadcrumb } from "@/components/shared";
 import { useToast, ToastContainer } from "@/components/ui/Toast";
@@ -30,11 +29,11 @@ import {
   type ProductWithDetails,
 } from "@/lib/actions/products";
 import { DEFAULT_PRODUCT_IMAGE } from "@/lib/constants/app";
+import { ProductInventory } from "@/components/features/shop/ProductInventory";
 import { WishlistButton } from "@/components/features/shop/WishlistButton";
 import { trackViewItem } from "@/lib/analytics/gtag";
 import {
   getMaxPurchasableQuantity,
-  getStockLabel,
   isProductSoldOut,
 } from "@/lib/utils/availability";
 
@@ -207,7 +206,6 @@ export default function ProductDetailPage() {
   const currentImage = allImages[selectedImage]?.url || fallbackImage;
 
   const soldOut = product ? isProductSoldOut(product) : false;
-  const stockLabel = product ? getStockLabel(product) : null;
   const maxPurchasableQuantity = product
     ? getMaxPurchasableQuantity(product)
     : null;
@@ -415,26 +413,11 @@ export default function ProductDetailPage() {
               <h1 className="text-2xl font-bold text-gray-900 md:text-3xl lg:text-4xl">
                 {product.name}
               </h1>
-              {soldOut && (
-                <span className="rounded-full bg-[#2f2582]/10 px-3 py-1 text-xs font-semibold tracking-wider text-[#2f2582] uppercase">
-                  Sold Out
-                </span>
-              )}
             </div>
 
-            {/* Stock hint */}
-            {!soldOut && stockLabel && (
-              <p className="mt-2 text-sm font-semibold text-amber-600">
-                {stockLabel} — order soon
-              </p>
-            )}
-            {soldOut && (
-              <div className="mt-3 flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-600">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-gray-500" />
-                <span>Currently unavailable. Please check back soon for availability.</span>
-              </div>
-            )}
-
+            <div className="mt-2">
+              <ProductInventory product={product} />
+            </div>
             {/* Price */}
             <div className="mt-4 flex items-baseline gap-3">
               <span className="text-3xl font-bold text-[#2f2582]">
@@ -523,7 +506,7 @@ export default function ProductDetailPage() {
                 }`}
               >
                 <ShoppingCart className="h-5 w-5" />
-                {soldOut ? "Sold Out" : "Add to Cart"}
+                Add to Cart
               </button>
             </div>
 

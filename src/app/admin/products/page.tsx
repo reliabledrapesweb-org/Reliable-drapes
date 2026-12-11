@@ -219,6 +219,7 @@ export default function AdminProductsPage() {
   const [formData, setFormData] = useState({
     name: "",
     sku: "",
+    customer_sku: "",
     description: "",
     image_url: "",
     price: 0,
@@ -279,6 +280,7 @@ export default function AdminProductsPage() {
       setFormData({
         name: product.name,
         sku: product.sku || "",
+        customer_sku: product.customer_sku || "",
         description: product.description || "",
         image_url: product.image_url || "",
         price: product.price,
@@ -300,6 +302,7 @@ export default function AdminProductsPage() {
       setFormData({
         name: "",
         sku: "",
+        customer_sku: "",
         description: "",
         image_url: "",
         price: 0,
@@ -325,6 +328,7 @@ export default function AdminProductsPage() {
         const result = await updateProduct(editingProduct.id, {
           name: formData.name,
           sku: formData.sku || null,
+          customer_sku: formData.customer_sku.trim() || null,
           description: formData.description,
           image_url: formData.image_url,
           price: formData.price,
@@ -352,6 +356,7 @@ export default function AdminProductsPage() {
         const result = await createProduct({
           name: formData.name,
           sku: formData.sku || null,
+          customer_sku: formData.customer_sku.trim() || null,
           description: formData.description,
           image_url: formData.image_url,
           price: formData.price,
@@ -1466,6 +1471,8 @@ export default function AdminProductsPage() {
   // Filter products by search query and stock status
   const filteredProducts = products.filter((product) => {
     const matchesSearch =
+      product.customer_sku?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      product.sku?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (product.name || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
       (product.description || "")
         .toLowerCase()
@@ -1568,7 +1575,7 @@ export default function AdminProductsPage() {
             variant="outline"
             disabled={isParsingSkuUpdate}
             className="flex-1 border-[#2F2582] text-[#2F2582] hover:bg-[#2F2582]/10 sm:flex-none"
-            title="Bulk update SKU numbers on existing products"
+            title="Bulk update internal image-matching codes"
           >
             {isParsingSkuUpdate ? (
               <>
@@ -1578,7 +1585,7 @@ export default function AdminProductsPage() {
             ) : (
               <>
                 <RefreshCw className="mr-2 h-4 w-4" />
-                Update SKUs
+                Update image-matching codes
               </>
             )}
           </Button>
@@ -1815,7 +1822,7 @@ export default function AdminProductsPage() {
                         Product
                       </th>
                       <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase">
-                        SKU
+                        Image-matching code
                       </th>
                       <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase">
                         Category
@@ -2023,10 +2030,7 @@ export default function AdminProductsPage() {
                     {/* SKU */}
                     <div>
                       <label className="mb-2 block text-sm font-semibold text-gray-700">
-                        SKU{" "}
-                        <span className="font-normal text-gray-400">
-                          (Stock Keeping Unit)
-                        </span>
+                        Image matching code (internal SKU)
                       </label>
                       <input
                         type="text"
@@ -2042,6 +2046,24 @@ export default function AdminProductsPage() {
                       />
                       <p className="mt-1.5 text-xs text-gray-500">
                         Unique code for image matching during mass uploads
+                      </p>
+                    </div>
+
+                    <div>
+                      <label htmlFor="customer-sku" className="mb-2 block text-sm font-semibold text-gray-700">
+                        Customer SKU
+                      </label>
+                      <input
+                        id="customer-sku"
+                        type="text"
+                        value={formData.customer_sku}
+                        onChange={(e) => setFormData({ ...formData, customer_sku: e.target.value })}
+                        placeholder="Ju | SH-02 | 01 | PCS"
+                        aria-describedby="customer-sku-help"
+                        className="w-full rounded-lg border-2 border-gray-200 px-4 py-2.5 font-mono focus:border-[#2F2582] focus:outline-none"
+                      />
+                      <p id="customer-sku-help" className="mt-1.5 text-xs text-gray-500">
+                        Keywords | Shade No. | Design No. | Unit (PCS or MTRS). Shown under the product in the Shop.
                       </p>
                     </div>
 
@@ -3096,7 +3118,7 @@ export default function AdminProductsPage() {
                                 Name
                               </th>
                               <th className="px-4 py-3 text-left text-xs font-medium tracking-wider text-gray-500 uppercase dark:text-gray-400">
-                                SKU
+                                Image-matching code
                               </th>
                               <th className="px-4 py-3 text-left text-xs font-medium tracking-wider text-gray-500 uppercase dark:text-gray-400">
                                 Categories
@@ -3340,8 +3362,8 @@ export default function AdminProductsPage() {
                 <div>
                   <h2 className="text-2xl font-bold text-gray-900 dark:text-white">
                     {skuUpdateSummary
-                      ? "SKU Update Complete"
-                      : "Update Product SKUs"}
+                      ? "Image-matching codes updated"
+                      : "Update image-matching codes"}
                   </h2>
                   <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
                     {skuUpdateSummary
@@ -3412,14 +3434,14 @@ export default function AdminProductsPage() {
                           get stable IDs)
                         </li>
                         <li>
-                          <strong>Current SKU</strong> (case-insensitive)
+                          <strong>Current image-matching code</strong> (case-insensitive)
                         </li>
                         <li>
                           <strong>Product name</strong> (must be unique)
                         </li>
                       </ul>
                       <p className="mt-2">
-                        New SKUs can be in <code>new_sku</code>,{" "}
+                        New image-matching codes can be in <code>new_sku</code>,{" "}
                         <code>SKU Number</code> or <code>SKU No</code>. If only
                         a <code>sku</code> column exists, it is treated as the
                         new value.
@@ -3480,8 +3502,8 @@ export default function AdminProductsPage() {
                                 "Row",
                                 "Product",
                                 "Matched via",
-                                "Current SKU",
-                                "New SKU",
+                                "Current code",
+                                "New code",
                                 "Actions",
                               ].map((header) => (
                                 <th
@@ -3612,7 +3634,7 @@ export default function AdminProductsPage() {
                       ) : (
                         <>
                           <RefreshCw className="mr-2 h-4 w-4" />
-                          Update {skuUpdatePreview.length} SKU(s)
+                          Update codes ({skuUpdatePreview.length})
                         </>
                       )}
                     </Button>

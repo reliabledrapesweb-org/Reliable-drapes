@@ -5,15 +5,26 @@
 "use server";
 
 import { getAnonSupabase } from "@/lib/supabase/anon";
+import { verifyAdmin } from "@/lib/utils/admin-auth";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
 import type { CategoryId } from "@/lib/types/category.types";
 import { normalizeSku } from "@/lib/utils/sku-import";
 
+function productSearchFilter(search: string) {
+  // Quote the PostgREST value so commas and parentheses stay inside the search term.
+  const escaped = search.replace(/[\\%_]/g, "\\$&");
+  const pattern = JSON.stringify(`%${escaped}%`);
+  return ["name", "description", "sku", "customer_sku"]
+    .map((column) => `${column}.ilike.${pattern}`)
+    .join(",");
+}
+
 export interface Product {
   id: string;
   name: string;
   sku: string | null;
+  customer_sku?: string | null;
   description: string | null;
   image_url: string | null;
   price: number;
@@ -28,6 +39,7 @@ export interface Product {
 export interface ProductInput {
   name: string;
   sku?: string | null;
+  customer_sku?: string | null;
   description?: string | null;
   image_url?: string | null;
   price: number;
@@ -167,7 +179,7 @@ export async function getProducts(
     // Apply filters
     if (filters?.search) {
       query = query.or(
-        `name.ilike.%${filters.search}%,description.ilike.%${filters.search}%,sku.ilike.%${filters.search}%`,
+        productSearchFilter(filters.search),
       );
     }
 
@@ -509,7 +521,7 @@ export async function getProductsByCategory(
     // Apply additional filters
     if (filters?.search) {
       query = query.or(
-        `name.ilike.%${filters.search}%,description.ilike.%${filters.search}%,sku.ilike.%${filters.search}%`,
+        productSearchFilter(filters.search),
       );
     }
 
@@ -564,6 +576,7 @@ export async function createProduct(
   productData: ProductInput,
 ): Promise<ProductResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { data, error } = await supabase
@@ -572,6 +585,7 @@ export async function createProduct(
         {
           name: productData.name,
           sku: normalizeSku(productData.sku),
+          customer_sku: productData.customer_sku?.trim() || null,
           description: productData.description || null,
           image_url: productData.image_url || null,
           price: productData.price,
@@ -620,12 +634,14 @@ export async function updateProduct(
   productData: Partial<ProductInput>,
 ): Promise<ProductResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const updatePayload: Record<string, unknown> = {};
 
     if (productData.name !== undefined) updatePayload.name = productData.name;
     if (productData.sku !== undefined) updatePayload.sku = normalizeSku(productData.sku);
+    if (productData.customer_sku !== undefined) updatePayload.customer_sku = productData.customer_sku?.trim() || null;
     if (productData.description !== undefined) updatePayload.description = productData.description;
     if (productData.image_url !== undefined) updatePayload.image_url = productData.image_url;
     if (productData.price !== undefined) updatePayload.price = productData.price;
@@ -755,92 +771,26 @@ export async function bulkUpdateProductSkus(
     };
   }
 
-  const batchIds = new Set(normalized.map((item) => item.productId));
-  const supabase = getAdminSupabase();
-  const owners: Record<string, string> = {};
-
-  if (skus.length > 0) {
-    const { data, error } = await supabase
-      .from("products")
-      .select("id, sku")
-      .in("sku", skus);
-
-    if (error) {
-      return {
-        ...empty,
-        success: false,
-        failed: updates.length,
-        error: "Failed to validate SKUs",
-      };
-    }
-
-    for (const row of data || []) {
-      const ownerSku = normalizeSku((row as { sku?: unknown }).sku);
-      if (ownerSku) owners[ownerSku] = (row as { id: string }).id;
-    }
-  }
-
-  const conflicts = skus.filter(
-    (sku) => owners[sku] !== undefined && !batchIds.has(owners[sku]),
-  );
-  if (conflicts.length > 0) {
-    return {
-      ...empty,
-      success: false,
-      failed: updates.length,
-      error: `SKU(s) already used by other products: ${conflicts.join(", ")}`,
-    };
-  }
-
-  const results: SkuUpdateOutcome[] = [];
-
-  // Clear existing SKUs in the batch first so values can be swapped between
-  // products without tripping the unique index mid-way.
-  const { error: clearError } = await supabase
-    .from("products")
-    .update({ sku: null })
-    .in("id", [...batchIds]);
-
-  if (clearError) {
-    return {
-      ...empty,
-      success: false,
-      failed: updates.length,
-      results: normalized.map((item) => ({
-        productId: item.productId,
-        success: false,
-        error: "Failed to clear existing SKUs",
-      })),
-      error: "Failed to clear existing SKUs",
-    };
-  }
-
-  for (const item of normalized) {
-    if (item.newSku === null) {
-      results.push({ productId: item.productId, success: true });
-      continue;
-    }
-
-    const { error } = await supabase
-      .from("products")
-      .update({ sku: item.newSku })
-      .eq("id", item.productId);
-
-    results.push({
-      productId: item.productId,
-      success: !error,
-      error: error?.message,
+  try {
+    await verifyAdmin();
+    const { error } = await getAdminSupabase().rpc("update_product_skus", {
+      changes: normalized.map(({ productId, newSku }) => ({ id: productId, sku: newSku })),
     });
+    if (error) throw new Error(error.message);
+  } catch (error) {
+    return {
+      ...empty,
+      success: false,
+      failed: normalized.length,
+      error: error instanceof Error ? error.message : "Failed to update SKUs",
+    };
   }
 
-  const updated = results.filter((result) => result.success).length;
-  if (updated > 0) revalidateProductPaths();
-
+  revalidateProductPaths();
   return {
-    success: updated === results.length,
-    updated,
-    failed: results.length - updated,
-    results,
+    ...empty,
+    updated: normalized.length,
+    results: normalized.map(({ productId }) => ({ productId, success: true })),
   };
 }
 
@@ -852,6 +802,7 @@ export async function deleteProduct(id: string): Promise<{
   error?: string;
 }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     // 1. Check if product is referenced in any orders
@@ -1005,6 +956,7 @@ interface CategoriesResponse {
  */
 export async function getAllCategories(): Promise<CategoriesResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { data, error } = await supabase
@@ -1073,6 +1025,7 @@ export async function createCategory(
   >,
 ): Promise<CategoryResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     // Generate slug from name if not provided
@@ -1128,6 +1081,7 @@ export async function updateCategory(
   >,
 ): Promise<CategoryResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const updateData: Record<string, unknown> = {};
@@ -1178,6 +1132,7 @@ export async function deleteCategory(
   id: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     // Delete product-category associations first
@@ -1210,6 +1165,7 @@ export async function assignProductToCategory(
   isPrimary: boolean = false,
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { error } = await supabase.from("product_categories").upsert(
@@ -1239,6 +1195,7 @@ export async function removeProductFromCategory(
   categoryId: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { error } = await supabase
@@ -1296,6 +1253,7 @@ interface CollectionsResponse {
  */
 export async function getAllCollections(): Promise<CollectionsResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { data, error } = await supabase
@@ -1425,6 +1383,7 @@ export async function createCollection(
   collectionData: Omit<Collection, "id" | "created_at" | "product_count">,
 ): Promise<CollectionResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const slug =
@@ -1475,6 +1434,7 @@ export async function updateCollection(
   >,
 ): Promise<CollectionResponse> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const updateData: Record<string, unknown> = {};
@@ -1524,6 +1484,7 @@ export async function deleteCollection(
   id: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     // Delete product-collection associations first
@@ -1551,6 +1512,7 @@ export async function addProductToCollection(
   featuredOrder?: number,
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { error } = await supabase.from("product_collections").upsert(
@@ -1580,6 +1542,7 @@ export async function removeProductFromCollection(
   collectionId: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { error } = await supabase
@@ -1733,6 +1696,7 @@ export async function addProductImage(imageData: ProductImageInput): Promise<{
   error?: string;
 }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     // If this is set as primary, unset other primary images
@@ -1779,6 +1743,7 @@ export async function updateProductImage(
   error?: string;
 }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     // If setting as primary, unset other primary images for this product
@@ -1823,6 +1788,7 @@ export async function deleteProductImage(imageId: string): Promise<{
   error?: string;
 }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     const { error } = await supabase
@@ -1963,6 +1929,7 @@ export async function reorderProductImages(
   error?: string;
 }> {
   try {
+    await verifyAdmin();
     const supabase = getAdminSupabase();
 
     // Update each image's sort_order

@@ -6,6 +6,7 @@ import { Search, X, Loader2, BookOpen, ShoppingBag } from "lucide-react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { getProducts, type Product } from "@/lib/actions/products";
+import { ProductInventory } from "@/components/features/shop/ProductInventory";
 import { isProductSoldOut } from "@/lib/utils/availability";
 import { getCatalogues, type Catalogue } from "@/lib/actions/catalogues";
 import { DEFAULT_PRODUCT_IMAGE } from "@/lib/constants/app";
@@ -27,10 +28,13 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
+  const submitQuery = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const resetSearchState = () => {
+    submitQuery.current = null;
     setSearchQuery("");
+    setIsSearching(false);
     setResults([]);
     setHasSearched(false);
   };
@@ -48,6 +52,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
 
   // Search catalogues and products
   useEffect(() => {
+    let cancelled = false;
     const performSearch = async () => {
       const normalizedQuery = searchQuery.trim().toLowerCase();
       if (normalizedQuery.length < 2) {
@@ -91,16 +96,22 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
           );
         }
 
+        if (cancelled) return;
         setResults(combined);
       } catch {
+        if (cancelled) return;
         setResults([]);
+        setHasSearched(true);
       }
 
       setIsSearching(false);
     };
 
     const debounceTimer = setTimeout(performSearch, 300);
-    return () => clearTimeout(debounceTimer);
+    return () => {
+      cancelled = true;
+      clearTimeout(debounceTimer);
+    };
   }, [searchQuery]);
 
   const handleResultClick = (result: SearchResult) => {
@@ -118,17 +129,32 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
     handleClose();
   };
 
+  const openSearchResults = () => {
+    const query = searchQuery.trim().toLowerCase();
+    const matchesSku = results.some((result) =>
+      result.type === "product" && result.data.customer_sku?.toLowerCase().includes(query)
+    );
+    const productsOnly = results.length > 0 && results.every((result) => result.type === "product");
+    const path = matchesSku || productsOnly ? "/shop" : "/e-catalogue";
+    router.push(`${path}?search=${encodeURIComponent(searchQuery.trim())}`);
+    handleClose();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       handleClose();
     } else if (e.key === "Enter" && searchQuery.trim().length >= 2) {
       e.preventDefault();
-      router.push(
-        `/e-catalogue?search=${encodeURIComponent(searchQuery.trim())}`,
-      );
-      handleClose();
+      if (isSearching || !hasSearched) submitQuery.current = searchQuery;
+      else openSearchResults();
     }
   };
+
+  useEffect(() => {
+    if (submitQuery.current === searchQuery && hasSearched && !isSearching) {
+      openSearchResults();
+    }
+  }, [searchQuery, hasSearched, isSearching, results]);
 
   const catalogueResults = results.filter((r) => r.type === "catalogue");
   const productResults = results.filter((r) => r.type === "product");
@@ -162,7 +188,13 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                   ref={inputRef}
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    submitQuery.current = null;
+                    setHasSearched(false);
+                    setResults([]);
+                    setIsSearching(e.target.value.trim().length >= 2);
+                    setSearchQuery(e.target.value);
+                  }}
                   onKeyDown={handleKeyDown}
                   placeholder="Search catalogues and products..."
                   className="flex-1 text-base text-[#161616] placeholder:text-[#898989] focus:outline-none"
@@ -302,6 +334,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
                                       </span>
                                     )}
                                   </div>
+                                  <ProductInventory product={product} />
                                   {product.description && (
                                     <p className="mt-0.5 line-clamp-1 text-xs text-[#898989]">
                                       {product.description}

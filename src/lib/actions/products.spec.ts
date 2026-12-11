@@ -1,10 +1,12 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { verifyAdmin } from "@/lib/utils/admin-auth";
 import type { CategoryId } from "@/lib/types/category.types";
 import {
   getProducts,
   getProductById,
   createProduct,
   updateProduct,
+  bulkUpdateProductSkus,
   deleteProduct,
   getCategories,
   getProductsByCategory,
@@ -15,6 +17,8 @@ import {
   flattenCategoryTree,
   getDescendantIds,
 } from "@/lib/utils/category.utils";
+
+vi.mock("@/lib/utils/admin-auth", () => ({ verifyAdmin: vi.fn() }));
 
 // Mock next/cache (product mutations revalidate storefront paths)
 vi.mock("next/cache", () => ({
@@ -83,6 +87,12 @@ describe("Product Actions", () => {
     vi.clearAllMocks();
   });
 
+  test("rejects a bulk SKU change before any privileged database write", async () => {
+    vi.mocked(verifyAdmin).mockRejectedValueOnce(new Error("Admin privileges required"));
+    const result = await bulkUpdateProductSkus([{ productId: "p1", newSku: "SKU-1" }]);
+    expect(result).toMatchObject({ success: false, updated: 0, failed: 1, error: "Admin privileges required" });
+  });
+
   describe("getProducts", () => {
     test("fetches all products successfully", async () => {
       const mockData = [{ id: "1", name: "Product 1" }];
@@ -107,7 +117,7 @@ describe("Product Actions", () => {
       await getProducts({ search: "test" });
 
       expect(chainable.or).toHaveBeenCalledWith(
-        expect.stringContaining("name.ilike.%test%"),
+        expect.stringContaining('customer_sku.ilike."%test%"'),
       );
     });
 
@@ -226,7 +236,7 @@ describe("Product Actions", () => {
       const result = await createProduct({} as any);
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe("Failed to create product");
+      expect(result.error).toBe("Failed to create product: Insert failed");
     });
   });
 
@@ -317,6 +327,7 @@ describe("Product Actions", () => {
     test("fetches products by category successfully", async () => {
       // 1. Get category ID
       const mockCategory = { id: "cat-1" };
+      let categoryReads = 0;
       // 2. Get product IDs
       const mockProductCategories = [
         { product_id: "p1" },
@@ -327,7 +338,7 @@ describe("Product Actions", () => {
 
       mockAnonClient.from.mockImplementation((table) => {
         if (table === "categories") {
-          return createChainableMock({ data: mockCategory, error: null });
+          return createChainableMock({ data: categoryReads++ === 0 ? mockCategory : [mockCategory], error: null });
         }
         if (table === "product_categories") {
           return createChainableMock({

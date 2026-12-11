@@ -15,7 +15,9 @@ import {
   shouldShowDealerPricing,
   calculateSavings,
 } from "@/lib/utils/pricing";
-import { getMaxPurchasableQuantity, getStockLabel, isProductSoldOut } from "@/lib/utils/availability";
+import { isProductSoldOut } from "@/lib/utils/availability";
+
+import { ProductInventory } from "./ProductInventory";
 
 interface ShopProductCardProps {
   product: Product;
@@ -54,8 +56,6 @@ export function ShopProductCard({
     : 0;
 
   const soldOut = isProductSoldOut(product);
-  const stockLabel = getStockLabel(product);
-  const maxPurchasable = getMaxPurchasableQuantity(product);
 
   const handleAddToCart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -91,15 +91,6 @@ export function ShopProductCard({
 
           {/* Overlay gradient for better text readability */}
           <div className="absolute inset-0 bg-black/5 opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
-
-          {/* Sold out text */}
-          {soldOut && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/20">
-              <span className="text-2xl font-extrabold tracking-[0.15em] text-white uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
-                Sold Out
-              </span>
-            </div>
-          )}
 
           {/* Wishlist Button - Top Left */}
           <div className="absolute top-4 left-4 z-20">
@@ -171,14 +162,7 @@ export function ShopProductCard({
             </p>
           )}
 
-          {!soldOut && stockLabel && (
-            <p className="text-xs font-semibold text-amber-600">
-              {stockLabel}
-              {maxPurchasable !== null && maxPurchasable > 0
-                ? " — order soon"
-                : ""}
-            </p>
-          )}
+          <ProductInventory product={product} />
         </div>
       </motion.article>
     </Link>

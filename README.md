@@ -1,6 +1,6 @@
 # Reliable Drapes — Luxury Home Furnishings E-Commerce Platform
 
-A production-ready e-commerce platform for luxury home furnishings built with **Next.js 15**, **TypeScript**, **Supabase**, and **Tailwind CSS v4**. Deployed on **Cloudflare Pages** via **OpenNext**.
+A production-ready e-commerce platform for luxury home furnishings built with **Next.js 16**, **TypeScript**, **Supabase**, and **Tailwind CSS v4**. Deployed on **Cloudflare Pages** via **OpenNext**.
 
 - **Live site**: [reliabledrapes.org](https://reliabledrapes.org)
 - **Client repo**: [reliabledrapesweb-org/Reliable-drapes](https://github.com/reliabledrapesweb-org/Reliable-drapes)
@@ -11,7 +11,7 @@ A production-ready e-commerce platform for luxury home furnishings built with **
 
 | Layer | Technology |
 |-------|-----------|
-| Framework | Next.js 15 (App Router) |
+| Framework | Next.js 16 (App Router) |
 | Language | TypeScript (strict mode) |
 | Styling | Tailwind CSS v4 |
 | Animations | Framer Motion |
@@ -137,10 +137,10 @@ NEXT_PUBLIC_APP_URL=http://localhost:3000
 npm run dev
 ```
 
-### Bulk SKU updates
+### Bulk image-matching code updates
 
 From `/admin/products`, use **Export** to download the catalog (the sheet now
-includes the product `id`), add a `new_sku` column, then click **Update SKUs**
+includes the product `id`), add a `new_sku` column, then click **Update image-matching codes**
 and upload the edited sheet. A **Template** button inside the update dialog
 generates a starter file.
 

@@ -134,15 +134,18 @@ describe("ShopProductCard", () => {
       expect(cartButton).toBeInTheDocument();
     });
 
-    test("renders centered sold-out text and hides add-to-cart when unavailable", () => {
+    test("shows the customer SKU and hides add-to-cart when unavailable", () => {
       render(
         <ShopProductCard
-          product={{ ...mockProduct, stock_quantity: 0 }}
+          product={{ ...mockProduct, stock_quantity: 0, sku: "INTERNAL-001", customer_sku: "Ju | SH-02 | 01 | PCS" }}
           onAddToCart={mockOnAddToCart}
         />,
       );
 
-      expect(screen.getByText("Sold Out")).toBeInTheDocument();
+      expect(screen.getByText("Ju | SH-02 | 01 | PCS")).toBeInTheDocument();
+      expect(screen.queryByText("INTERNAL-001")).not.toBeInTheDocument();
+      expect(screen.queryByText(/stock quantity/i)).not.toBeInTheDocument();
+      expect(screen.queryByText("Sold Out")).not.toBeInTheDocument();
       expect(screen.queryByTitle("Add to Cart")).not.toBeInTheDocument();
     });
 
