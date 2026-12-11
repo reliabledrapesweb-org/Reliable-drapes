@@ -4,6 +4,7 @@
 
 "use server";
 
+import { verifyAdmin } from "@/lib/utils/admin-auth";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { getAnonSupabase } from "@/lib/supabase/anon";
 import { revalidatePath } from "next/cache";
@@ -128,6 +129,7 @@ export async function updateSiteSettings(
   formData: SiteSettingsFormData,
 ): Promise<SiteSettingsResponse> {
   try {
+    await verifyAdmin();
     const admin = getAdminSupabase();
 
     // Get the first (and only) settings row
