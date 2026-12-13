@@ -1,63 +1,14 @@
-const fs = require("fs");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
 
-async function build() {
-  const openNextDir = path.join(process.cwd(), ".open-next");
-  const assetsDir = path.join(openNextDir, "assets");
-
-  console.log("--- Flattening OpenNext Assets ---");
-
-  // 1. Handle worker.js -> _worker.js
-  const workerPath = path.join(openNextDir, "worker.js");
-  const targetWorkerPath = path.join(openNextDir, "_worker.js");
-
-  if (fs.existsSync(workerPath)) {
-    console.log("Renaming worker.js to _worker.js...");
-    fs.renameSync(workerPath, targetWorkerPath);
-  } else if (fs.existsSync(targetWorkerPath)) {
-    console.log("_worker.js already exists.");
-  } else {
-    throw new Error("Missing OpenNext worker bundle");
-  }
-
-  // 2. Handle assets
-  if (fs.existsSync(assetsDir)) {
-    console.log("Copying assets to root...");
-    copyRecursiveSync(assetsDir, openNextDir);
-    console.log("Assets flattened successfully.");
-  } else {
-    throw new Error("Missing OpenNext static assets");
-  }
-
-  // 3. Handle _routes.json (ensure it's in the root of .open-next)
-  const routesPath = path.join(process.cwd(), "public", "_routes.json");
-  const targetRoutesPath = path.join(openNextDir, "_routes.json");
-  if (fs.existsSync(routesPath)) {
-    console.log("Copying _routes.json to root...");
-    fs.copyFileSync(routesPath, targetRoutesPath);
-  }
+// Pages uploads everything in its output directory. Keep OpenNext's server
+// modules outside it and let Wrangler bundle them through this entry point.
+const root = path.resolve(".open-next");
+const assets = path.join(root, "assets");
+for (const file of ["worker.js", "assets/_routes.json", "assets/_headers"]) {
+  fs.accessSync(path.join(root, file), fs.constants.R_OK);
 }
-
-function copyRecursiveSync(src, dest) {
-  const exists = fs.existsSync(src);
-  const stats = exists && fs.statSync(src);
-  const isDirectory = exists && stats.isDirectory();
-  if (isDirectory) {
-    if (!fs.existsSync(dest)) {
-      fs.mkdirSync(dest);
-    }
-    fs.readdirSync(src).forEach((childItemName) => {
-      copyRecursiveSync(
-        path.join(src, childItemName),
-        path.join(dest, childItemName),
-      );
-    });
-  } else {
-    fs.copyFileSync(src, dest);
-  }
-}
-
-build().catch((err) => {
-  console.error("Build helper failed:", err);
-  process.exit(1);
-});
+fs.writeFileSync(
+  path.join(assets, "_worker.js"),
+  'export { default } from "../worker.js";\nexport * from "../worker.js";\n',
+);
